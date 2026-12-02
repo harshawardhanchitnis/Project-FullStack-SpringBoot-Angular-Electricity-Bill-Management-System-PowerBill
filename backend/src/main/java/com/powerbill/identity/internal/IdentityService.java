@@ -168,8 +168,11 @@ class IdentityService implements CustomerIdentity {
         }
         IdentityStore.User user = store.byId(initial.get().userId(), true).orElseThrow();
         IdentityStore.Refresh old = store.refresh(hash).orElseThrow();
-        if (!old.expiresAt().isAfter(now()) || !SecurityTokens.canAuthenticate(user, environment)
-                || (user.role().equals("CUSTOMER") && !user.emailVerified())) {
+        // Evaluate the account check on every refresh, never skipped by a short-circuit on the token's own state.
+        boolean allowed = SecurityTokens.canAuthenticate(user, environment)
+                && !(user.role().equals("CUSTOMER") && !user.emailVerified());
+        boolean expired = !old.expiresAt().isAfter(now());
+        if (!allowed || expired) {
             return Optional.empty();
         }
         if (old.revokedAt() != null) {
