@@ -37,12 +37,19 @@ spring:
         schema-initialization:
           enabled: false
 server:
+  # Nginx always sits in front and overwrites X-Forwarded-For with the client address, so the Core API reads the
+  # real client for rate limits and the audit trail. Tomcat trusts it only from private-network proxies.
+  forward-headers-strategy: native
   error:
     include-message: never
     include-stacktrace: never
     include-binding-errors: never
   shutdown: graceful
 management:
+  # Actuator (health probes and Prometheus metrics) listens on its own port, which no proxy publishes, so metrics are
+  # never served on the API port.
+  server:
+    port: ${MANAGEMENT_PORT:9464}
   metrics:
     distribution:
       percentiles-histogram:
@@ -82,6 +89,8 @@ gridiq:
     password: ${DEMO_PASSWORD:}
   payments:
     webhook-secret: ${PAYMENT_WEBHOOK_SECRET:}
+    # The keyless sandbox lets a customer approve their own payment, so it is off unless a profile turns it on.
+    sandbox-enabled: ${PAYMENT_SANDBOX_ENABLED:false}
   ml:
     enabled: ${ML_ENABLED:true}
     url: ${ML_SERVICE_URL:http://ml-service:8000}
@@ -92,11 +101,11 @@ spring:
   config:
     activate:
       on-profile: dev & !prod
-server:
-  forward-headers-strategy: native
 gridiq:
   auth:
     cookie-secure: false
+  payments:
+    sandbox-enabled: ${PAYMENT_SANDBOX_ENABLED:true}
 springdoc:
   api-docs:
     enabled: true

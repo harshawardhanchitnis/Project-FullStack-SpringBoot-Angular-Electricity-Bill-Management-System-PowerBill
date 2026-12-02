@@ -19,6 +19,7 @@ import com.powerbill.consumer.AccountDirectory;
 import com.powerbill.identity.StaffDirectory;
 import com.powerbill.support.SupportDirectory;
 import com.powerbill.support.SupportEvents;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -191,6 +192,7 @@ class SupportService implements SupportDirectory {
     }
 
     @Scheduled(fixedDelayString = "${gridiq.support.sla-sweep:PT5M}", initialDelayString = "PT30S")
+    @SchedulerLock(name = "support-sla-sweep", lockAtMostFor = "PT4M")
     @Transactional
     public void flagBreaches() {
         for (var complaint : store.markBreaches()) {

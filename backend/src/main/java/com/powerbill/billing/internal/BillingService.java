@@ -288,16 +288,43 @@ class BillingService implements BillingLedger, com.powerbill.billing.BillingStat
 
     // ----- Late fees and receivables -----
 
+    /**
+     * The late fee accrued so far. Each part of a bill falls due on its own date: the invoice (less credit notes) on the
+     * bill's due date, and each debit note one payment term after it was issued, never before the invoice. Principal
+     * payments clear the earliest part first, and each unpaid part accrues the daily rate from its own due date, after
+     * the grace period, up to the cap. A bill without debit notes is a single part, so its fee is unchanged.
+     */
     static BigDecimal accruedLateFee(BillRow bill, LocalDate today) {
-        if (!bill.open() || !today.isAfter(bill.dueDate().plusDays(bill.graceDays()))) {
+        if (!bill.open()) {
             return ZERO.setScale(2);
         }
-        BigDecimal principal = bill.principalOutstanding();
-        long days = ChronoUnit.DAYS.between(bill.dueDate(), today);
-        BigDecimal fee = principal.multiply(bill.lateFeeDailyPct()).multiply(BigDecimal.valueOf(days)).movePointLeft(2);
-        BigDecimal cap = principal.multiply(bill.lateFeeCapPct()).movePointLeft(2);
-        return fee.min(cap).setScale(2, RoundingMode.HALF_UP);
+        var parts = new ArrayList<DuePart>();
+        BigDecimal invoice = bill.totalAmount().subtract(bill.creditNoteTotal());
+        parts.add(new DuePart(invoice.max(ZERO), bill.dueDate()));
+        for (var note : bill.debitNoteParts()) {
+            LocalDate due = note.issued().plusDays(PAYMENT_TERM_DAYS);
+            parts.add(new DuePart(note.amount(), due.isBefore(bill.dueDate()) ? bill.dueDate() : due));
+        }
+        parts.sort(Comparator.comparing(DuePart::due));
+        // Credit notes larger than the invoice reduce the debit notes, like a payment.
+        BigDecimal cleared = bill.paidAmount().subtract(bill.lateFee()).max(ZERO).add(invoice.negate().max(ZERO));
+        BigDecimal fee = ZERO;
+        for (var part : parts) {
+            BigDecimal applied = cleared.min(part.amount());
+            cleared = cleared.subtract(applied);
+            BigDecimal outstanding = part.amount().subtract(applied);
+            if (outstanding.signum() <= 0 || !today.isAfter(part.due().plusDays(bill.graceDays()))) {
+                continue;
+            }
+            long days = ChronoUnit.DAYS.between(part.due(), today);
+            BigDecimal accrued = outstanding.multiply(bill.lateFeeDailyPct()).multiply(BigDecimal.valueOf(days))
+                    .movePointLeft(2);
+            fee = fee.add(accrued.min(outstanding.multiply(bill.lateFeeCapPct()).movePointLeft(2)));
+        }
+        return fee.setScale(2, RoundingMode.HALF_UP);
     }
+
+    private record DuePart(BigDecimal amount, LocalDate due) {}
 
     @Override
     @Transactional
@@ -414,7 +441,7 @@ class BillingService implements BillingLedger, com.powerbill.billing.BillingStat
     static BillHeader header(BillRow bill) {
         return new BillHeader(bill.id(), bill.billNumber(), bill.consumerAccountId(), bill.meterId(),
                 YearMonth.of(bill.billingYear(), bill.billingMonth()), bill.importKwh(), bill.exportKwh(),
-                bill.totalAmount(), bill.principalOutstanding(), bill.status(), bill.dueDate());
+                bill.totalAmount(), bill.principalOutstanding(), bill.status(), bill.dueDate(), bill.debitNoteTotal());
     }
 
     private static void addSigned(List<Entry> entries, String account, BigDecimal amount, String positiveType) {

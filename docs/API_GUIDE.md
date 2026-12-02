@@ -12,8 +12,8 @@ return `{content, page, size, totalElements}`.
 
 | Method and path | Who | Result |
 | --- | --- | --- |
-| `POST /auth/register` | Anyone | Creates a residential customer with a premise and default meter, and emails a verification link |
-| `POST /auth/login` | Anyone | Returns a 15-minute access token and sets the `gridiq_refresh` HttpOnly cookie. Limited to 5 attempts a minute per IP and email |
+| `POST /auth/register` | Anyone | Always answers 202 with the same body. A new address gets a residential account, premise and default meter plus a verification link; an address that already has an account gets an email to its owner instead |
+| `POST /auth/login` | Anyone | Returns a 15-minute access token and sets the `gridiq_refresh` HttpOnly cookie. Limited to 5 attempts a minute per client and email. A customer whose email is not verified gets 403, after a correct password only, and a new verification link |
 | `POST /auth/refresh` | Cookie holder | Rotates the refresh cookie. Requires `X-GridIQ-Session: 1`. Returns 204 when there is no cookie; reusing a rotated cookie revokes the session family |
 | `POST /auth/logout` | Cookie holder | Revokes the session family. Requires `X-GridIQ-Session: 1` |
 | `POST /auth/forgot-password`, `POST /auth/reset-password`, `POST /auth/verify-email` | Anyone | Email-token flows. Links carry the token in the URL fragment |
@@ -69,7 +69,7 @@ return `{content, page, size, totalElements}`.
 | Method and path | Who | Result |
 | --- | --- | --- |
 | `POST /payments/checkout` | Customer | `{billIds, paymentMethod: UPI\|CREDIT_CARD\|DEBIT_CARD\|NET_BANKING}` (`AUTO_PAY` is reserved for mandate charges) with an `Idempotency-Key` UUID header. Returns 201, or 200 for a replay; 409 if a bill already has an open checkout; 422 if the key was used for a different request |
-| `POST /payments/sandbox/{id}/confirm` | Customer | `{outcome: SUCCEEDED\|FAILED}`. The sandbox signs a gateway event and posts it to the webhook handler |
+| `POST /payments/sandbox/{id}/confirm` | Customer | `{outcome: SUCCEEDED\|FAILED}`. The sandbox signs a gateway event and posts it to the webhook handler. Development profile only (`PAYMENT_SANDBOX_ENABLED`); otherwise 404, and checkout answers 503 because no gateway is configured |
 | `POST /webhooks/payments/{provider}` | Gateway | Requires `X-GridIQ-Signature: t=<unix>,v1=<hex HMAC-SHA256 of "t.body">` within five minutes |
 | `GET /payments`, `GET /payments/{id}`, `GET /payments/{id}/receipt/pdf` | Customer | History, allocations and receipts |
 | `GET /ops/payments?status&accountId` | Billing, admin | Payment ledger |

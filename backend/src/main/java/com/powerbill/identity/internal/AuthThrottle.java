@@ -4,11 +4,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 
 import com.powerbill.common.RequestContext;
+import com.powerbill.common.LazyRedisBuckets;
 import io.github.bucket4j.BucketConfiguration;
-import io.github.bucket4j.distributed.ExpirationAfterWriteStrategy;
-import io.github.bucket4j.distributed.proxy.ProxyManager;
-import io.github.bucket4j.redis.lettuce.Bucket4jLettuce;
-import io.lettuce.core.RedisClient;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -18,15 +15,10 @@ import org.springframework.web.server.ResponseStatusException;
 @Component
 class AuthThrottle {
     private static final Duration MINUTE = Duration.ofMinutes(1);
-    private final ProxyManager<byte[]> buckets;
+    private final LazyRedisBuckets buckets;
 
     AuthThrottle(LettuceConnectionFactory redis) {
-        if (!(redis.getNativeClient() instanceof RedisClient client)) {
-            throw new IllegalStateException("Authentication throttling requires a standalone Redis client.");
-        }
-        buckets = Bucket4jLettuce.casBasedBuilder(client)
-                .expirationAfterWrite(ExpirationAfterWriteStrategy.basedOnTimeForRefillingBucketUpToMax(MINUTE))
-                .build();
+        buckets = new LazyRedisBuckets(redis, MINUTE);
     }
 
     void acquire(String operation, RequestContext request, String subject, int limit) {
@@ -36,7 +28,7 @@ class AuthThrottle {
                 .addLimit(bandwidth -> bandwidth.capacity(limit).refillIntervally(limit, MINUTE)).build();
         long retryAfter;
         try {
-            var probe = buckets.getProxy(key.getBytes(StandardCharsets.UTF_8), () -> configuration)
+            var probe = buckets.get().getProxy(key.getBytes(StandardCharsets.UTF_8), () -> configuration)
                     .tryConsumeAndReturnRemaining(1);
             if (probe.isConsumed()) {
                 return;

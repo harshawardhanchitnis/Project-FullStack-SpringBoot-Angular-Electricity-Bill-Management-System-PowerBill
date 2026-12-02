@@ -68,6 +68,7 @@ abstract class IntegrationTestSupport {
         config.add("gridiq.demo.enabled", () -> true);
         config.add("gridiq.demo.password", () -> DEMO_PASSWORD);
         config.add("gridiq.ml.enabled", () -> false);
+        config.add("management.server.port", () -> 0);
         config.add("spring.datasource.url", () -> POSTGRES.getJdbcUrl() + "&currentSchema=gridiq,public");
         config.add("spring.datasource.username", POSTGRES::getUsername);
         config.add("spring.datasource.password", POSTGRES::getPassword);
@@ -99,6 +100,25 @@ abstract class IntegrationTestSupport {
         String fresh = token(login(name + "@demo.powerbill.invalid", DEMO_PASSWORD));
         DEMO_TOKENS.put(name, fresh);
         return fresh;
+    }
+
+    /**
+     * Posts a registration from a fresh client address. Sign-ups are limited to three a minute per client, and Tomcat
+     * takes the client from X-Forwarded-For, so each suite's sign-ups do not share one test-runner bucket.
+     */
+    HttpResponse<String> registerFromNewClient(String email, String phone) throws Exception {
+        String client = "198.51.100." + (1 + java.util.concurrent.ThreadLocalRandom.current().nextInt(254));
+        return call("POST", "/auth/register", registration(email, phone), null, null, Map.of("X-Forwarded-For", client));
+    }
+
+    /** Registers a customer, follows the emailed verification link and signs in; returns the access token. */
+    String registerVerified(String email, String phone) throws Exception {
+        var registered = registerFromNewClient(email, phone);
+        assertThat(registered.statusCode()).withFailMessage(registered.body()).isEqualTo(202);
+        var verified = call("POST", "/auth/verify-email",
+                Map.of("token", mailToken(email, "Welcome to PowerBill GridIQ")), null, null);
+        assertThat(verified.statusCode()).withFailMessage(verified.body()).isEqualTo(204);
+        return token(login(email, CUSTOMER_PASSWORD));
     }
 
     Map<String, Object> registration(String email, String phone) {

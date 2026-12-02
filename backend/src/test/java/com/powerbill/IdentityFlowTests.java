@@ -19,15 +19,33 @@ class IdentityFlowTests extends IntegrationTestSupport {
         assertThat(bad.statusCode()).isEqualTo(400);
         assertThat(json(bad).path("fieldErrors").has("mobileNumber")).isTrue();
 
-        var registered = call("POST", "/auth/register", registration(email, "9876543210"), null, null);
-        assertThat(registered.statusCode()).withFailMessage(registered.body()).isEqualTo(201);
+        var registered = registerFromNewClient(email, "9876543210");
+        assertThat(registered.statusCode()).withFailMessage(registered.body()).isEqualTo(202);
         assertThat(registered.body()).doesNotContain(CUSTOMER_PASSWORD, "passwordHash", "password_hash");
-        var data = json(registered);
+
+        // An unverified customer cannot sign in, even with the right password; each attempt resends the link.
+        var early = call("POST", "/auth/login", Map.of("email", email, "password", CUSTOMER_PASSWORD), null, null);
+        assertThat(early.statusCode()).withFailMessage(early.body()).isEqualTo(403);
+        assertThat(json(early).path("detail").asText()).contains("Verify your email");
+        assertThat(call("POST", "/auth/login", Map.of("email", email, "password", "wrong-password-123"), null, null)
+                .statusCode()).isEqualTo(401);
+
+        // Registering an address that already has an account answers exactly the same and emails the owner instead.
+        var again = registerFromNewClient(email, "9876543210");
+        assertThat(again.statusCode()).isEqualTo(202);
+        assertThat(again.body()).isEqualTo(registered.body());
+        assertThat(mailArrived(email, "Someone tried to create a GridIQ account")).isTrue();
+        assertThat(db.sql("SELECT count(*) FROM users WHERE email=?").param(email).query(Long.class).single()).isOne();
+
+        var verified = call("POST", "/auth/verify-email",
+                Map.of("token", mailToken(email, "Welcome to PowerBill GridIQ")), null, null);
+        assertThat(verified.statusCode()).withFailMessage(verified.body()).isEqualTo(204);
+        String owner = token(login(email, CUSTOMER_PASSWORD));
+        var data = json(call("GET", "/consumers/me", null, owner, null));
         assertThat(data.path("account").path("accountType").asText()).isEqualTo("RESIDENTIAL");
         assertThat(data.path("premises").size()).isEqualTo(1);
         assertThat(data.path("meters").size()).isEqualTo(1);
         String meter = data.path("meters").get(0).path("id").asText();
-        String owner = token(login(email, CUSTOMER_PASSWORD));
         String other = token(login("customer01@demo.powerbill.invalid", DEMO_PASSWORD));
 
         assertThat(call("GET", "/meters/" + meter, null, owner, null).statusCode()).isEqualTo(200);
@@ -43,9 +61,6 @@ class IdentityFlowTests extends IntegrationTestSupport {
 
         String hash = db.sql("SELECT password_hash FROM users WHERE email=?").param(email).query(String.class).single();
         assertThat(hash).startsWith("$argon2id$").doesNotContain(CUSTOMER_PASSWORD);
-        String confirmation = mailToken(email, "Welcome to PowerBill GridIQ");
-        assertThat(call("POST", "/auth/verify-email", Map.of("token", confirmation), null, null).statusCode())
-                .isEqualTo(204);
         assertThat(json(call("GET", "/auth/me", null, owner, null)).path("emailVerified").asBoolean()).isTrue();
     }
 
@@ -114,10 +129,8 @@ class IdentityFlowTests extends IntegrationTestSupport {
     @Test
     void ingestsHourlyDataAndPricesAFullMeterHistory() throws Exception {
         String email = "metering@example.test";
-        var registration = call("POST", "/auth/register", registration(email, "9876543210"), null, null);
-        assertThat(registration.statusCode()).withFailMessage(registration.body()).isEqualTo(201);
-        String testMeter = json(registration).path("meters").get(0).path("id").asText();
-        String customer = token(login(email, CUSTOMER_PASSWORD));
+        String customer = registerVerified(email, "9876543210");
+        String testMeter = json(call("GET", "/consumers/me/meters", null, customer, null)).get(0).path("id").asText();
         String billing = token(login("billing@demo.powerbill.invalid", DEMO_PASSWORD));
         String other = token(login("customer05@demo.powerbill.invalid", DEMO_PASSWORD));
         var start = LocalDate.of(2025, 5, 1).atStartOfDay(ZoneId.of("Asia/Kolkata")).toInstant();

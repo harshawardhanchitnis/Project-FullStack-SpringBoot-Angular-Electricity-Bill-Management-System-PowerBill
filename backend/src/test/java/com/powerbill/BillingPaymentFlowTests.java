@@ -181,11 +181,38 @@ class BillingPaymentFlowTests extends IntegrationTestSupport {
                     .query(Long.class).single()).isEqualTo(1);
             assertThat(json(call("POST", "/ops/payments/auto-pay/run", Map.of(), demoToken("billing"), null))
                     .path("settledBills").asInt()).isZero();
+
+            // A debit note reopens the paid bill and the mandate charges it, even a second note of the same amount.
+            for (int note = 1; note <= 2; note++) {
+                var debit = call("POST", "/ops/bills/" + billId + "/adjustments", Map.of("noteType", "DEBIT",
+                        "amount", 50, "reason", "Meter reading correction"), demoToken("billing"), null);
+                assertThat(debit.statusCode()).withFailMessage(debit.body()).isEqualTo(201);
+                assertThat(awaitAutoPayCharges(billId, note + 1))
+                        .withFailMessage(() -> "Auto-pay did not charge the debit note. " + autoPayDiagnostics(billId))
+                        .isTrue();
+                assertThat(awaitBillStatus(billId, customer, "PAID")).isTrue();
+            }
+            assertThat(json(call("POST", "/ops/payments/auto-pay/run", Map.of(), demoToken("billing"), null))
+                    .path("settledBills").asInt()).isZero();
             assertThat(call("POST", "/ops/payments/auto-pay/run", Map.of(), customer, null).statusCode()).isEqualTo(403);
         } finally {
             long current = json(call("GET", "/consumers/me", null, customer, null)).path("account").path("version").asLong();
             call("PATCH", "/consumers/me/auto-pay", Map.of("enabled", false, "version", current), customer, null);
         }
+    }
+
+    private boolean awaitAutoPayCharges(UUID billId, long expected) throws Exception {
+        for (int attempt = 0; attempt < 40; attempt++) {
+            long charges = db.sql("""
+                    SELECT count(*) FROM payment_transactions t JOIN payment_allocations a ON a.payment_transaction_id=t.id
+                    WHERE a.bill_id=? AND t.payment_method='AUTO_PAY' AND t.status='SUCCEEDED'
+                    """).param(billId).query(Long.class).single();
+            if (charges == expected) {
+                return true;
+            }
+            Thread.sleep(250);
+        }
+        return false;
     }
 
     private boolean awaitAutoPayPublicationCompleted(UUID billId) throws Exception {

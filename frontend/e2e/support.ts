@@ -1,6 +1,8 @@
-import { Page, expect } from '@playwright/test';
+import { APIRequestContext, Page, expect } from '@playwright/test';
 
 export const DEMO_PASSWORD = process.env['E2E_DEMO_PASSWORD'] ?? '';
+/** Mailpit's HTTP API on the Compose stack; set E2E_MAILPIT_URL when MAILPIT_PORT is not 8025. */
+export const MAILPIT_URL = process.env['E2E_MAILPIT_URL'] ?? 'http://127.0.0.1:8025';
 
 export function demoEmail(name: string): string {
   return `${name}@demo.powerbill.invalid`;
@@ -18,11 +20,31 @@ export function watchConsole(page: Page): string[] {
 
 export async function signIn(page: Page, name: string, landing: RegExp): Promise<void> {
   if (!DEMO_PASSWORD) throw new Error('Set E2E_DEMO_PASSWORD to the DEMO_PASSWORD used by the Compose stack.');
+  await signInAs(page, demoEmail(name), DEMO_PASSWORD, landing);
+}
+
+export async function signInAs(page: Page, email: string, password: string, landing: RegExp): Promise<void> {
   await page.goto('/auth/login');
-  await page.getByLabel('Email').fill(demoEmail(name));
-  await page.getByLabel('Password', { exact: true }).fill(DEMO_PASSWORD);
+  await page.getByLabel('Email').fill(email);
+  await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page).toHaveURL(landing);
+}
+
+/** Reads the token from the newest verification email sent to an address, polling Mailpit for up to 10 seconds. */
+export async function mailToken(request: APIRequestContext, email: string): Promise<string> {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const search = await request.get(`${MAILPIT_URL}/api/v1/search`, { params: { query: `to:"${email}"` } });
+    const messages: { ID: string; Subject: string }[] = (await search.json()).messages ?? [];
+    const welcome = messages.find((message) => message.Subject === 'Welcome to PowerBill GridIQ');
+    if (welcome) {
+      const detail = await (await request.get(`${MAILPIT_URL}/api/v1/message/${welcome.ID}`)).json();
+      const token = /#token=([A-Za-z0-9_-]{43})/.exec(detail.Text)?.[1];
+      if (token) return token;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new Error(`No verification email reached Mailpit for ${email}`);
 }
 
 export async function expectNoHorizontalScroll(page: Page): Promise<void> {

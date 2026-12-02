@@ -11,6 +11,7 @@ import com.powerbill.billing.BillingEvents;
 import com.powerbill.billing.BillingLedger;
 import com.powerbill.common.RequestContext;
 import com.powerbill.consumer.AccountDirectory;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Async;
@@ -35,14 +36,16 @@ class AutoPayService {
     private final SandboxGateway sandbox;
     private final AccountDirectory accounts;
     private final BillingLedger billing;
+    private final PaymentGateways gateways;
     private final TransactionTemplate perBill;
 
     AutoPayService(PaymentService payments, SandboxGateway sandbox, AccountDirectory accounts, BillingLedger billing,
-            PlatformTransactionManager transactions) {
+            PaymentGateways gateways, PlatformTransactionManager transactions) {
         this.payments = payments;
         this.sandbox = sandbox;
         this.accounts = accounts;
         this.billing = billing;
+        this.gateways = gateways;
         this.perBill = new TransactionTemplate(transactions);
         this.perBill.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
@@ -60,8 +63,18 @@ class AutoPayService {
         }
     }
 
+    /** A debit note reopens a bill; the mandate pays the new amount straight away rather than at the next sweep. */
+    @Async
+    @TransactionalEventListener
+    void on(BillingEvents.BillAdjusted event) {
+        if (event.noteType().equals("DEBIT") && accounts.autoPayEnabled(event.accountId())) {
+            settle(event.accountId(), event.billId());
+        }
+    }
+
     /** Daily catch-up for bills issued before the mandate was set up or while a charge could not complete. */
     @Scheduled(cron = "${gridiq.payments.auto-pay-cron:0 30 6 * * *}", zone = "Asia/Kolkata")
+    @SchedulerLock(name = "payments-auto-pay-sweep", lockAtMostFor = "PT1H")
     void sweep() {
         int settled = run();
         if (settled > 0) {
@@ -83,13 +96,22 @@ class AutoPayService {
         return settled;
     }
 
-    /** Pays one bill with the account's mandate. Returns true when this call settled it. */
+    /**
+     * Pays one bill with the account's mandate. Returns true when this call settled it. The idempotency key covers the
+     * bill and its debit-note total: a retry or duplicate event for the same amount replays the earlier charge, while a
+     * debit note that reopens a paid bill gets a new key and is charged.
+     */
     boolean settle(UUID accountId, UUID billId) {
+        if (!gateways.canCharge()) {
+            return false; // no payment gateway is configured, so mandates cannot be charged
+        }
         var account = accounts.findAccount(accountId).filter(item -> item.status().equals("ACTIVE"));
-        if (account.isEmpty()) {
+        var bill = billing.header(billId);
+        if (account.isEmpty() || bill.isEmpty()) {
             return false;
         }
-        UUID key = UUID.nameUUIDFromBytes(("gridiq:auto-pay:" + billId).getBytes(StandardCharsets.UTF_8));
+        UUID key = UUID.nameUUIDFromBytes(("gridiq:auto-pay:" + billId + ":"
+                + bill.get().debitNoteTotal().stripTrailingZeros().toPlainString()).getBytes(StandardCharsets.UTF_8));
         try {
             return Boolean.TRUE.equals(perBill.execute(status -> {
                 Instant now = Instant.now();
