@@ -32,12 +32,19 @@ class ConsumerController {
         this.consumers = consumers;
     }
 
+    /**
+     * Always answers 202 with the same body, whether or not the email already has an account, so registration cannot
+     * be used to find out who is a customer. The next step happens in the inbox: a verification link for a new
+     * account, or a notice to the existing owner.
+     */
     @PostMapping("/auth/register")
-    @ResponseStatus(HttpStatus.CREATED)
-    ConsumerService.Details register(@Valid @RequestBody ConsumerRequests.Registration input,
-            HttpServletRequest request) {
-        return consumers.register(input, "RESIDENTIAL", null, RequestContext.from(request));
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    Registered register(@Valid @RequestBody ConsumerRequests.Registration input, HttpServletRequest request) {
+        consumers.registerSelf(input, RequestContext.from(request));
+        return new Registered("Check your email to finish creating your account.");
     }
+
+    record Registered(String message) {}
 
     @GetMapping("/consumers/me")
     ConsumerService.Details self(@AuthenticationPrincipal Jwt jwt) {

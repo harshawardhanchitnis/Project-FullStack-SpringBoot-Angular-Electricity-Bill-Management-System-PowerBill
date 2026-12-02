@@ -60,9 +60,9 @@ class MeteringTariffOperationsTests extends IntegrationTestSupport {
     @Test
     void importsCorrectsEstimatesAndInvestigatesMeterData() throws Exception {
         String email = "vee-" + UUID.randomUUID().toString().substring(0, 8) + "@example.test";
-        var registered = json(call("POST", "/auth/register", registration(email, "9876501234"), null, null));
+        String customer = registerVerified(email, "9876501234");
+        var registered = json(call("GET", "/consumers/me", null, customer, null));
         String meter = registered.path("meters").get(0).path("id").asText();
-        String customer = token(login(email, CUSTOMER_PASSWORD));
         String billing = demoToken("billing");
         String field = demoToken("field");
         String path = "/meters/" + meter;

@@ -1,5 +1,5 @@
 import { HttpClient } from '@angular/common/http';
-import { Component, ElementRef, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
+import { Component, DestroyRef, ElementRef, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { LucideSearch } from '@lucide/angular';
@@ -93,6 +93,8 @@ export class CommandPalette {
   });
 
   constructor() {
+    // A pending search must not run after the palette is gone.
+    inject(DestroyRef).onDestroy(() => clearTimeout(this.timer));
     effect(() => {
       if (this.open()) {
         untracked(() => {

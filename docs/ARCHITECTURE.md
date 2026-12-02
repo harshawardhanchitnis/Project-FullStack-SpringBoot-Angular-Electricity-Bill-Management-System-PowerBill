@@ -92,6 +92,8 @@ rephrase the answer; any rephrasing that contains a number absent from the facts
 | Fetch-based Server-Sent Events | The stream carries the bearer token in a header rather than a URL. Persisted notifications remain the source of truth after reconnects. |
 | No inline styles | Components use Tailwind utilities only, so the CSP can keep `style-src 'self'`. |
 | Auth state cached in Redis for 60 seconds | Every request checks the user's status, role and session version. The cache answers that without a PostgreSQL query and is evicted on any password, role, status or session change; if Redis fails, the check reads PostgreSQL. |
+| Redis required for rate limits, not for startup | The Core API starts while Redis is down (readiness reports it as not ready). Rate-limited endpoints fail closed with 503 until Redis answers, and the token buckets reconnect by themselves; cached reads fall back to PostgreSQL. |
+| Scheduled jobs locked with ShedLock | Billing, overdue marking, auto-pay, checkout expiry, SLA sweeps, anomaly scans and budget alerts take a lock row in PostgreSQL, so each runs on one instance at a time when several Core API instances are deployed. SSE heartbeats stay per instance. |
 | Per-user AI rate limits with Bucket4j | Copilot chat, ticket triage and forecasts use token buckets in Redis updated with compare-and-swap, so concurrent requests cannot exceed the limit, and every Core API instance shares the same budget. |
 | Versioned cache keys instead of key scans | Dashboard caches embed per-account and per-area generation counters. Payments, adjustments and outages bump the counter, so stale entries are never read and nothing has to scan Redis. |
 
@@ -114,7 +116,7 @@ the reason, so reviewers can tell a deliberate choice from an omission.
 | Outage statuses `INVESTIGATING` to `RESOLVED` | Adds `SCHEDULED` (migration V6), the starting status for planned maintenance | "Investigating" describes an unplanned fault, not scheduled work. |
 | ML endpoints `/copilot/respond` (brief) or `/copilot/chat` (roadmap) | `/ml/v1/copilot/respond` and `/ml/v1/copilot/triage` | Follows the brief. Triage serves the support desk assistant. |
 | `@defer` blocks for heavy charts | ECharts loaded through a dynamic import on the first chart render; the confirmation dialog uses `@defer` | Same effect: ECharts, the icon set and the dialog code stay out of the initial bundle (343 kB, 91 kB gzipped). |
-| k6 load test with 100 virtual users and a mixed workload (roadmap) | `K6_PROFILE=mixed`: 100 virtual users on the customer read paths plus forecasts, Copilot chat and the executive overview at fixed arrival rates (p95 of 10 ms, 0% errors over 29,283 requests); the default smoke profile uses 25 | Payments and ingestion are not in the load mix, because each payment is a real ledger write that would change the demo data. |
+| k6 load test with 100 virtual users and a mixed workload (roadmap) | `K6_PROFILE=mixed`: 100 virtual users on the customer read paths plus forecasts, Copilot chat and the executive overview at fixed arrival rates (p95 of 9 ms, 0% errors over 29,323 requests; summary in `docs/load`); the default smoke profile uses 25 | Payments and ingestion are not in the load mix, because each payment is a real ledger write that would change the demo data. |
 | Regional AT&C loss heatmap | A regional table on the executive overview: metered vs billed energy (a loss proxy), collection efficiency, overdue amounts and open anomalies for the last three billed months | The demo data has no feeder or distribution transformer topology, so technical losses cannot be separated; the proxy measures commercial and data-quality gaps. |
 
 Built from the roadmap in the polish pass: an anonymous peer comparison on the customer dashboard (last 30 days
@@ -146,5 +148,13 @@ self-hosting under the Timescale License. The Redis 7.2 series is BSD 3-Clause l
   delivers them to its own SSE clients. A message published while Redis is down is lost; the notification itself is
   persisted and appears on the next fetch.
 - The ML service runs two Uvicorn workers. Prometheus metrics from the service reflect the worker that serves the scrape.
-- Only the built-in sandbox gateway is implemented. Stripe or Razorpay adapters would implement `PaymentGateway`.
-- Auto-pay charges go through the sandbox gateway; no bank mandate is registered.
+- Only the built-in sandbox gateway is implemented, and only the development profile enables it. With the
+  production profile, checkout answers 503 until a Stripe or Razorpay adapter implements `PaymentGateway`.
+- Auto-pay charges go through the sandbox gateway; no bank mandate is registered. A debit note on a paid bill is
+  charged straight away, under a new idempotency key.
+- A debit note reopens a paid bill with the bill's own status (`OVERDUE` once the original due date has passed), but
+  late fees on the note accrue only from its own due date, one payment term after it is issued.
+- Lists use offset pagination with a total count. That is fine at this data size; keyset pagination would be the next
+  step for very large tables.
+- The cycle forecast's P10 and P90 assume daily errors are independent; weather runs that move many days together
+  would make the true band wider.

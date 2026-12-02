@@ -59,12 +59,23 @@ class IdentityService implements CustomerIdentity {
 
     @Override
     @Transactional
-    public UUID registerCustomer(String rawEmail, String password, String fullName,
+    public Optional<UUID> registerCustomer(String rawEmail, String password, String fullName,
             String mobileNumber, RequestContext request) {
         throttle.acquire("register", request, "", 3);
-        UUID id = provisionCustomer(rawEmail, password, fullName, mobileNumber, request);
+        String email = normalize(rawEmail);
+        // Hash before looking the address up, so both outcomes take the same time.
+        String hash = passwords.encode(password);
+        if (store.byEmail(email, true).isPresent()) {
+            events.publishEvent(new IdentityMail.Mail(email, "Someone tried to create a GridIQ account",
+                    "Someone tried to create a GridIQ account with this email address, which already has one. If it"
+                            + " was you, sign in, or reset your password if you have forgotten it. Otherwise you can"
+                            + " ignore this email.", "/auth/login", null));
+            audit("REGISTRATION_EXISTING_EMAIL", null, null, request, Map.of());
+            return Optional.empty();
+        }
+        UUID id = create(email, hash, fullName, mobileNumber);
         audit("CUSTOMER_REGISTERED", id, "CUSTOMER", request, Map.of());
-        return id;
+        return Optional.of(id);
     }
 
     @Override
@@ -72,22 +83,39 @@ class IdentityService implements CustomerIdentity {
     public UUID provisionCustomer(String rawEmail, String password, String fullName,
             String mobileNumber, RequestContext request) {
         String email = normalize(rawEmail);
+        if (store.byEmail(email, true).isPresent()) {
+            // Staff provisioning is authenticated, so it can say the address is taken.
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "An account with this email already exists.");
+        }
+        return create(email, passwords.encode(password), fullName, mobileNumber);
+    }
+
+    /** Inserts an unverified customer and emails the verification link; customers sign in once they verify. */
+    private UUID create(String email, String passwordHash, String fullName, String mobileNumber) {
         if (email.endsWith(SecurityTokens.DEMO_DOMAIN)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Use a non-demo email address.");
         }
         UUID id = UUID.randomUUID();
-        if (!store.insert(id, email, passwords.encode(password), fullName.strip(), mobileNumber, "CUSTOMER", false)) {
+        if (!store.insert(id, email, passwordHash, fullName.strip(), mobileNumber, "CUSTOMER", false)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "An account with this email already exists.");
         }
-        String token = SecurityTokens.newOpaqueToken();
-        store.createVerification(id, SecurityTokens.digest(token), now().plusDays(1));
-        events.publishEvent(new IdentityMail.Mail(email, "Welcome to PowerBill GridIQ",
-                "Verify your email address to finish setting up your GridIQ account.",
-                "/auth/verify-email", token));
+        sendVerification(id, email);
         return id;
     }
 
-    @Transactional
+    private void sendVerification(UUID userId, String email) {
+        String token = SecurityTokens.newOpaqueToken();
+        store.createVerification(userId, SecurityTokens.digest(token), now().plusDays(1));
+        events.publishEvent(new IdentityMail.Mail(email, "Welcome to PowerBill GridIQ",
+                "Verify your email address to finish setting up your GridIQ account.",
+                "/auth/verify-email", token));
+    }
+
+    /**
+     * Customers sign in only after verifying their email. The check runs after the password matched, so the 403 tells
+     * nothing to someone who does not know the password; a fresh link is sent each time, within the login rate limit.
+     */
+    @Transactional(noRollbackFor = EmailNotVerified.class)
     Optional<Session> login(String rawEmail, String password, RequestContext request) {
         String email = normalize(rawEmail);
         throttle.acquire("login", request, email, 5);
@@ -111,8 +139,20 @@ class IdentityService implements CustomerIdentity {
             return Optional.empty();
         }
         store.loginFailure(user.id(), 0, null);
+        if (user.role().equals("CUSTOMER") && !user.emailVerified()) {
+            sendVerification(user.id(), user.email());
+            audit("LOGIN_REJECTED", user.id(), user.role(), request, Map.of("reason", "EMAIL_NOT_VERIFIED"));
+            throw new EmailNotVerified();
+        }
         audit("LOGIN_SUCCEEDED", user.id(), user.role(), request, Map.of());
         return Optional.of(newSession(user, UUID.randomUUID(), now().plusDays(7), request).session());
+    }
+
+    /** Raised after a correct password for a customer who has not verified their email yet. */
+    static final class EmailNotVerified extends ResponseStatusException {
+        EmailNotVerified() {
+            super(HttpStatus.FORBIDDEN, "Verify your email address to sign in. We have sent you a new link.");
+        }
     }
 
     @Transactional
@@ -128,7 +168,11 @@ class IdentityService implements CustomerIdentity {
         }
         IdentityStore.User user = store.byId(initial.get().userId(), true).orElseThrow();
         IdentityStore.Refresh old = store.refresh(hash).orElseThrow();
-        if (!old.expiresAt().isAfter(now()) || !SecurityTokens.canAuthenticate(user, environment)) {
+        // Evaluate the account check on every refresh, never skipped by a short-circuit on the token's own state.
+        boolean allowed = SecurityTokens.canAuthenticate(user, environment)
+                && !(user.role().equals("CUSTOMER") && !user.emailVerified());
+        boolean expired = !old.expiresAt().isAfter(now());
+        if (!allowed || expired) {
             return Optional.empty();
         }
         if (old.revokedAt() != null) {
@@ -180,6 +224,8 @@ class IdentityService implements CustomerIdentity {
             throw invalidLink();
         }
         store.changePassword(user.id(), passwords.encode(password));
+        // The reset link was opened from the inbox, which proves the address, so the customer can sign in.
+        store.markVerified(user.id());
         audit("PASSWORD_RESET", user.id(), user.role(), request, Map.of());
     }
 

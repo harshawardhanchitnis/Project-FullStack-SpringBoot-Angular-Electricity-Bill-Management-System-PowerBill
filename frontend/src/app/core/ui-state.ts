@@ -1,5 +1,5 @@
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
-import { DOCUMENT, Injectable, effect, inject, signal } from '@angular/core';
+import { DOCUMENT, Injectable, effect, inject, signal, untracked } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { AuthStore } from './auth';
 import { Notification, Profile, Theme } from './models';
@@ -67,9 +67,13 @@ export class ThemeStore {
     const media = this.document.defaultView?.matchMedia?.('(prefers-color-scheme: dark)');
     media?.addEventListener?.('change', () => this.apply(this.theme()));
     effect(() => this.apply(this.theme()));
+    // Apply the profile's saved theme when the user or their saved preference changes. The current theme is read
+    // untracked, so choosing a new theme is not reverted while the save is in flight.
     effect(() => {
       const preference = this.auth.user()?.themePreference;
-      if (preference && preference !== this.theme()) this.theme.set(preference);
+      untracked(() => {
+        if (preference && preference !== this.theme()) this.theme.set(preference);
+      });
     });
   }
 
@@ -177,11 +181,16 @@ export class NotificationStore {
       this.retry = 1000;
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
       let buffer = '';
+      let carry = '';
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
-        // SSE allows CRLF, LF or CR line endings; normalise before splitting events on blank lines.
-        buffer = (buffer + value).replace(/\r\n?/g, '\n');
+        // SSE allows CRLF, LF or CR line endings; normalise before splitting events on blank lines. A chunk that ends
+        // in CR is held back one chunk, since its LF may start the next one; normalising it alone would add a line.
+        let text = carry + value;
+        carry = text.endsWith('\r') ? '\r' : '';
+        if (carry) text = text.slice(0, -1);
+        buffer = (buffer + text).replace(/\r\n?/g, '\n');
         let boundary = buffer.indexOf('\n\n');
         while (boundary >= 0) {
           this.handle(buffer.slice(0, boundary));

@@ -21,7 +21,10 @@ class BillingStore {
                 b.tax_amount, b.total_amount, b.late_fee, b.credit_note_total, b.debit_note_total, b.paid_amount,
                 b.issue_date, b.due_date, b.status, b.issued_at, b.paid_at, b.version,
                 t.code AS tariff_code, t.version AS tariff_version, t.name AS tariff_name,
-                t.late_fee_daily_pct, t.late_fee_cap_pct, t.grace_days
+                t.late_fee_daily_pct, t.late_fee_cap_pct, t.grace_days,
+                (SELECT string_agg(n.amount || '@' || to_char(n.created_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD'), ';'
+                    ORDER BY n.created_at) FROM credit_debit_notes n WHERE n.bill_id=b.id AND n.note_type='DEBIT')
+                    AS debit_notes
             FROM bills b JOIN tariff_plans t ON t.id=b.tariff_plan_id
             """;
     private final JdbcClient db;
@@ -314,7 +317,17 @@ class BillingStore {
             BigDecimal taxAmount, BigDecimal totalAmount, BigDecimal lateFee, BigDecimal creditNoteTotal,
             BigDecimal debitNoteTotal, BigDecimal paidAmount, LocalDate issueDate, LocalDate dueDate, String status,
             OffsetDateTime issuedAt, OffsetDateTime paidAt, long version, String tariffCode, int tariffVersion,
-            String tariffName, BigDecimal lateFeeDailyPct, BigDecimal lateFeeCapPct, int graceDays) {
+            String tariffName, BigDecimal lateFeeDailyPct, BigDecimal lateFeeCapPct, int graceDays,
+            String debitNotes) {
+
+        /** Debit notes on this bill as amount and IST issue date, oldest first ({@code debit_notes} is "amount@date;…"). */
+        List<DebitNote> debitNoteParts() {
+            if (debitNotes == null || debitNotes.isBlank()) {
+                return List.of();
+            }
+            return java.util.Arrays.stream(debitNotes.split(";")).map(part -> part.split("@"))
+                    .map(part -> new DebitNote(new BigDecimal(part[0]), LocalDate.parse(part[1]))).toList();
+        }
 
         /** Principal still owed: the invoice plus debit notes, less credit notes and principal already paid. */
         BigDecimal principalOutstanding() {
@@ -333,6 +346,7 @@ class BillingStore {
     record Note(UUID id, String noteNumber, String noteType, BigDecimal amount, String reason,
             OffsetDateTime createdAt) {}
     record Entry(String account, String type, BigDecimal amount) {}
+    record DebitNote(BigDecimal amount, LocalDate issued) {}
     record LedgerLine(long id, OffsetDateTime createdAt, String referenceType, UUID referenceId, String description,
             String entryType, BigDecimal amount, BigDecimal runningBalance) {}
     record Run(UUID id, UUID idempotencyKey, int billingYear, int billingMonth, UUID triggeredBy, String status,

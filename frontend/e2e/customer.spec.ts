@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { expectNoHorizontalScroll, signIn, watchConsole } from './support';
+import { expectNoHorizontalScroll, mailToken, signIn, signInAs, watchConsole } from './support';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -78,7 +78,7 @@ for (const width of [375, 768, 1440]) {
   });
 }
 
-test('a new customer registers and lands on the dashboard', async ({ page }) => {
+test('a new customer registers, verifies the email and signs in', async ({ page }) => {
   const email = `e2e-${Date.now()}@example.test`;
   await page.goto('/auth/register');
   await page.getByLabel('Full name').fill('Priya Nair');
@@ -89,8 +89,18 @@ test('a new customer registers and lands on the dashboard', async ({ page }) => 
   await page.getByLabel('City').fill('Pune');
   await page.getByLabel('Pincode').fill('411001');
   await page.getByRole('button', { name: 'Create account' }).click();
-  await expect(page).toHaveURL(/\/app\/dashboard$/);
+  // Registration never signs in: the customer verifies the address first, and an unverified sign-in is refused.
+  await expect(page.getByRole('heading', { name: 'Check your email' })).toBeVisible();
+  await page.goto('/auth/login');
+  await page.getByLabel('Email').fill(email);
+  await page.getByLabel('Password', { exact: true }).fill('A-strong-pass-2026!');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('Verify your email');
+
+  await page.goto(`/auth/verify-email#token=${await mailToken(page.request, email)}`);
+  await expect(page.getByText('Your email address is verified.')).toBeVisible();
+  await signInAs(page, email, 'A-strong-pass-2026!', /\/app\/dashboard$/);
   await page.getByRole('link', { name: 'Account & meters' }).click();
   await expect(page.getByText(email)).toBeVisible();
-  await expect(page.getByText('Not verified')).toBeVisible();
+  await expect(page.getByText('Verified', { exact: true })).toBeVisible();
 });

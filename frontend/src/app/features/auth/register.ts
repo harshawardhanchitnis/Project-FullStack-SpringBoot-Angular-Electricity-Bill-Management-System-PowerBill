@@ -2,11 +2,10 @@ import { HttpClient } from '@angular/common/http';
 import { Component, computed, inject, signal } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { NonNullableFormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
-import { Router, RouterLink } from '@angular/router';
+import { RouterLink } from '@angular/router';
 import { LucideEye, LucideEyeOff } from '@lucide/angular';
 import { firstValueFrom } from 'rxjs';
-import { AuthStore } from '../../core/auth';
-import { Toasts, problemMessage } from '../../core/ui-state';
+import { problemMessage } from '../../core/ui-state';
 
 export const STATES = [
   'Andhra Pradesh', 'Assam', 'Bihar', 'Chhattisgarh', 'Delhi', 'Goa', 'Gujarat', 'Haryana', 'Himachal Pradesh',
@@ -28,7 +27,15 @@ export function passwordStrength(value: string): { score: number; label: string 
 @Component({
   imports: [ReactiveFormsModule, RouterLink, LucideEye, LucideEyeOff],
   template: `
-    <h1 class="h-page">Create your account</h1>
+    <h1 class="h-page">{{ sentTo() ? 'Check your email' : 'Create your account' }}</h1>
+    @if (sentTo(); as email) {
+      <div role="status" class="mt-5 rounded-lg bg-ok-soft px-4 py-3 text-sm text-ink">
+        <p>We sent a message to <span class="font-medium wrap-anywhere">{{ email }}</span>.</p>
+        <p class="mt-2">Open the link in it to verify your address, then sign in. If you already have an account,
+          the email explains how to sign in or reset your password instead.</p>
+      </div>
+      <a routerLink="/auth/login" class="btn-primary mt-6 w-full">Go to sign in</a>
+    } @else {
     <p class="mt-1 text-sm text-muted">Register your home connection. We create your consumer account and meter.</p>
     @if (error()) { <p role="alert" class="mt-5 rounded-lg bg-bad-soft px-3 py-2 text-sm">{{ error() }}</p> }
     <form class="mt-6 space-y-4" [formGroup]="form" (ngSubmit)="submit()" novalidate>
@@ -100,16 +107,16 @@ export function passwordStrength(value: string): { score: number; label: string 
       <button type="submit" class="btn-primary w-full" [disabled]="busy()">{{ busy() ? 'Creating account…' : 'Create account' }}</button>
     </form>
     <p class="mt-6 text-center text-sm text-muted">Already registered? <a routerLink="/auth/login" class="font-medium text-brand hover:underline">Sign in</a></p>
+    }
   `,
 })
 export class Register {
   private readonly http = inject(HttpClient);
-  private readonly auth = inject(AuthStore);
-  private readonly router = inject(Router);
-  private readonly toasts = inject(Toasts);
   protected readonly states = STATES;
   protected readonly busy = signal(false);
   protected readonly error = signal<string | null>(null);
+  /** The address the verification email went to, once the form is sent. */
+  protected readonly sentTo = signal<string | null>(null);
   protected readonly reveal = signal(false);
   private submitted = false;
   protected readonly form = inject(NonNullableFormBuilder).group({
@@ -150,10 +157,9 @@ export class Register {
     const value = this.form.getRawValue();
     value.premise.regionZone = value.premise.city;
     try {
+      // The API answers the same way whether or not the address is new; the next step is in the inbox.
       await firstValueFrom(this.http.post('/api/v1/auth/register', value));
-      await this.auth.login(value.email, value.password);
-      this.toasts.success('Welcome to GridIQ. Check your inbox to verify your email.');
-      await this.router.navigateByUrl('/app/dashboard');
+      this.sentTo.set(value.email.trim());
     } catch (error) {
       this.error.set(problemMessage(error, 'We could not create your account.'));
     } finally {
