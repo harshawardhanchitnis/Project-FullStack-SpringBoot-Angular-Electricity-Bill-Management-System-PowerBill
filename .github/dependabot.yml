@@ -1,11 +1,13 @@
-# Weekly dependency updates. Minor and patch bumps are grouped per ecosystem so each week opens at most one pull
-# request per directory; major versions arrive individually because they usually need code changes.
+# Weekly dependency updates. Minor and patch bumps are grouped per ecosystem, and each ecosystem keeps at most three
+# pull requests open, so the queue stays small enough to review. Major versions arrive individually because they
+# usually need code changes; Angular packages move together, majors included.
 version: 2
 updates:
   - package-ecosystem: maven
     directory: /backend
     schedule:
       interval: weekly
+    open-pull-requests-limit: 3
     groups:
       backend-minor-and-patch:
         update-types: [minor, patch]
@@ -14,9 +16,11 @@ updates:
     directory: /frontend
     schedule:
       interval: weekly
+    open-pull-requests-limit: 3
     groups:
       angular:
-        patterns: ["@angular/*", "@angular-devkit/*", "@schematics/angular"]
+        patterns: ["@angular/*", "@angular-devkit/*", "@schematics/angular", "angular-eslint", "@angular-eslint/*"]
+        update-types: [major, minor, patch]
       frontend-minor-and-patch:
         update-types: [minor, patch]
 
@@ -24,6 +28,7 @@ updates:
     directory: /ml-service
     schedule:
       interval: weekly
+    open-pull-requests-limit: 3
     groups:
       ml-minor-and-patch:
         update-types: [minor, patch]
@@ -32,6 +37,7 @@ updates:
     directories: [/backend, /frontend, /ml-service]
     schedule:
       interval: weekly
+    open-pull-requests-limit: 3
     groups:
       base-images:
         update-types: [minor, patch]
@@ -40,6 +46,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    open-pull-requests-limit: 3
     groups:
       compose-images:
         update-types: [minor, patch]
@@ -48,6 +55,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    open-pull-requests-limit: 3
     groups:
       actions:
         update-types: [minor, patch]

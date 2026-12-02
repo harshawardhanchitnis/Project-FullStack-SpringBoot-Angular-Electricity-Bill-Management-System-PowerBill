@@ -312,9 +312,14 @@ export class CustomerDashboard {
       const labels = ['To date'];
       // The shaded band stacks "low" with the band width; keep the absolute high values for the tooltip.
       const low = [base], mid = [base], width = [0], high = [base];
-      let l = base, m = base, h = base;
+      // Days combine as independent errors, like the projected band: each side grows with the root of the summed
+      // squared daily half-widths, so the last point matches the forecast's P10 and P90 totals.
+      let m = base, lowSquares = 0, highSquares = 0;
       for (const day of forecast.trajectory) {
-        l += day.p10; m += day.p50; h += day.p90;
+        m += day.p50;
+        lowSquares += Math.max(day.p50 - day.p10, 0) ** 2;
+        highSquares += Math.max(day.p90 - day.p50, 0) ** 2;
+        const l = Math.max(m - Math.sqrt(lowSquares), base), h = m + Math.sqrt(highSquares);
         labels.push(day.day.slice(8));
         low.push(+l.toFixed(1)); mid.push(+m.toFixed(1)); width.push(+(h - l).toFixed(1)); high.push(+h.toFixed(1));
       }

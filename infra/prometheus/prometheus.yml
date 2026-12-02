@@ -6,7 +6,7 @@ scrape_configs:
   - job_name: gridiq-core
     metrics_path: /actuator/prometheus
     static_configs:
-      - targets: ["backend:8080"]
+      - targets: ["backend:9464"]
         labels:
           service: core-api
 

@@ -31,7 +31,8 @@ class IdentityMail {
         message.setFrom(from);
         message.setTo(event.recipient());
         message.setSubject(event.subject());
-        message.setText(event.text() + "\n\n" + frontendUrl + event.path() + "#token=" + event.token());
+        message.setText(event.text() + "\n\n" + frontendUrl + event.path()
+                + (event.token() == null ? "" : "#token=" + event.token()));
         try {
             sender.send(message);
         } catch (MailException error) {

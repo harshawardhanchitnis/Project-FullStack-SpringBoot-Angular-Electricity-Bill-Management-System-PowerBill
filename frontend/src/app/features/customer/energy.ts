@@ -25,6 +25,11 @@ function ist(date: Date): string {
   return `${date.toISOString().slice(0, 10)}T00:00:00+05:30`;
 }
 
+/** The YYYY-MM of an instant in IST. Monthly buckets start at IST midnight, which is still the previous day in UTC. */
+export function istMonth(instant: string): string {
+  return new Date(new Date(instant).getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 7);
+}
+
 /** The IST day window for a usage range: the last 7 or 30 days, or the current month plus the 11 before it. */
 export function rangeBounds(range: Range): { from: Date; to: Date } {
   const from = range === 'week' ? istDate(-6) : range === 'month' ? istDate(-29) : istDate(0, true);
@@ -214,7 +219,7 @@ export class Energy {
     try {
       const rows = await firstValueFrom(this.http.get<{ bucket: string; importKwh: number; exportKwh: number }[]>(url));
       this.points.set(rows.map((row) => ({
-        label: range === 'year' ? period(new Date(row.bucket).toISOString().slice(0, 7), true)
+        label: range === 'year' ? period(istMonth(row.bucket), true)
           : new Date(row.bucket).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' }),
         importKwh: +row.importKwh, exportKwh: +row.exportKwh,
       })));
