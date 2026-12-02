@@ -1,4 +1,4 @@
-import { csvCell, toCsv } from './csv';
+import { csvCell, exportCsv, toCsv } from './csv';
 
 describe('CSV export', () => {
   it('quotes cells with commas, quotes and line breaks', () => {
@@ -23,5 +23,41 @@ describe('CSV export', () => {
       { header: 'Amount', value: (row) => row.amount },
     ]);
     expect(csv).toBe('Bill,Amount\r\nGIQ-1,1200\r\nGIQ-2,0');
+  });
+
+  it('saves the CSV with a UTF-8 byte-order mark so Excel keeps the rupee sign', async () => {
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+    const createObjectURL = vi.fn<(blob: Blob) => string>(() => 'blob:gridiq/export');
+    URL.createObjectURL = createObjectURL;
+    URL.revokeObjectURL = vi.fn();
+    const names: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      names.push(this.download);
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      exportCsv('bills.csv', [{ bill: 'GIQ-1', amount: '₹1,200' }], [
+        { header: 'Bill', value: (row) => row.bill },
+        { header: 'Amount', value: (row) => row.amount },
+      ]);
+      expect(names).toEqual(['bills.csv']);
+      const saved = createObjectURL.mock.calls[0][0];
+      expect(saved.type).toBe('text/csv;charset=utf-8');
+      const bytes = new Uint8Array(await new Promise<ArrayBuffer>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as ArrayBuffer);
+        reader.readAsArrayBuffer(saved);
+      }));
+      expect(Array.from(bytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+      expect(new TextDecoder().decode(bytes.slice(3))).toBe('Bill,Amount\r\nGIQ-1,"₹1,200"');
+      vi.advanceTimersByTime(1000);
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:gridiq/export');
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+      URL.createObjectURL = originalCreate;
+      URL.revokeObjectURL = originalRevoke;
+    }
   });
 });

@@ -30,12 +30,26 @@ class ConsumerService implements MeterDirectory, AccountDirectory {
         this.events = events;
     }
 
+    /**
+     * Self-registration (no actor). Nothing is created when the email already has an account: the identity module
+     * emails its owner, and the caller answers exactly as it does for a new account.
+     */
+    @Transactional
+    void registerSelf(ConsumerRequests.Registration input, RequestContext request) {
+        identity.registerCustomer(input.email(), input.password(), input.fullName(), input.mobileNumber(), request)
+                .ifPresent(userId -> create(userId, input, "RESIDENTIAL", new Actor(userId, "CUSTOMER"), request));
+    }
+
+    /** Staff provisioning: creates the customer's login, account, premise and first meter. */
     @Transactional
     Details register(ConsumerRequests.Registration input, String type, Actor actor, RequestContext request) {
-        UUID userId = actor == null
-                ? identity.registerCustomer(input.email(), input.password(), input.fullName(), input.mobileNumber(), request)
-                : identity.provisionCustomer(input.email(), input.password(), input.fullName(), input.mobileNumber(), request);
-        Actor effectiveActor = actor == null ? new Actor(userId, "CUSTOMER") : actor;
+        UUID userId = identity.provisionCustomer(input.email(), input.password(), input.fullName(),
+                input.mobileNumber(), request);
+        return create(userId, input, type, actor, request);
+    }
+
+    private Details create(UUID userId, ConsumerRequests.Registration input, String type, Actor effectiveActor,
+            RequestContext request) {
         UUID id = UUID.randomUUID();
         store.insertAccount(id, userId, number("PB-"), input.fullName().strip(), type,
                 input.email().strip().toLowerCase(Locale.ROOT),

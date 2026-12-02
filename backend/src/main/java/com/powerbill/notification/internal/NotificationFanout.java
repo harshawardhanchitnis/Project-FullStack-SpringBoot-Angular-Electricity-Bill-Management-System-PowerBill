@@ -1,10 +1,14 @@
 package com.powerbill.notification.internal;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.UUID;
+import java.util.concurrent.ScheduledFuture;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.SmartLifecycle;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.dao.DataAccessException;
@@ -12,6 +16,7 @@ import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.listener.ChannelTopic;
 import org.springframework.data.redis.listener.RedisMessageListenerContainer;
+import org.springframework.scheduling.TaskScheduler;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
@@ -60,13 +65,74 @@ class NotificationFanout {
 
     @Configuration(proxyBeanMethods = false)
     static class Subscription {
+        /** Not started with the context: subscribing needs Redis, and the Core API must start without it. */
         @Bean
         RedisMessageListenerContainer notificationListener(RedisConnectionFactory connections, NotificationFanout fanout) {
             var container = new RedisMessageListenerContainer();
             container.setConnectionFactory(connections);
             container.addMessageListener((message, pattern) ->
                     fanout.receive(new String(message.getBody(), StandardCharsets.UTF_8)), new ChannelTopic(CHANNEL));
+            container.setAutoStartup(false);
             return container;
+        }
+    }
+
+    /**
+     * Starts the subscription last and stops it first, as part of the context lifecycle, so it also follows a context
+     * that is stopped and restarted. If Redis is unreachable, it retries every 10 seconds instead of failing startup;
+     * until then, {@link #publish} falls back to local delivery. Once subscribed, the container reconnects on its own.
+     */
+    @Component
+    static class Subscriber implements SmartLifecycle {
+        private static final Duration RETRY = Duration.ofSeconds(10);
+        private final RedisMessageListenerContainer container;
+        private final TaskScheduler scheduler;
+        private volatile boolean running;
+        private volatile ScheduledFuture<?> retry;
+
+        Subscriber(RedisMessageListenerContainer notificationListener, TaskScheduler scheduler) {
+            this.container = notificationListener;
+            this.scheduler = scheduler;
+        }
+
+        @Override
+        public void start() {
+            running = true;
+            subscribe();
+        }
+
+        @Override
+        public void stop() {
+            running = false;
+            if (retry != null) {
+                retry.cancel(false);
+            }
+            container.stop();
+        }
+
+        @Override
+        public boolean isRunning() {
+            return running;
+        }
+
+        @Override
+        public int getPhase() {
+            return Integer.MAX_VALUE;
+        }
+
+        private void subscribe() {
+            if (!running || container.isRunning()) {
+                return;
+            }
+            try {
+                container.start();
+                LOG.info("Subscribed to live notification fan-out");
+            } catch (RuntimeException error) {
+                container.stop();
+                LOG.warn("Live notification fan-out unavailable; retrying in {} s ({})", RETRY.toSeconds(),
+                        error.getClass().getSimpleName());
+                retry = scheduler.schedule(this::subscribe, Instant.now().plus(RETRY));
+            }
         }
     }
 }

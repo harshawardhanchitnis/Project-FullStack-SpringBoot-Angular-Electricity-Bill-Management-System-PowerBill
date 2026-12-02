@@ -12,16 +12,9 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
-import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpStatus;
-import org.springframework.scheduling.annotation.Async;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
-import org.springframework.stereotype.Component;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -102,42 +95,4 @@ class AnalyticsController {
 
     record Chat(@NotBlank @Size(max = 1000) String message, UUID meterId,
             @Size(max = 20) List<Map<String, String>> history) {}
-}
-
-/** Periodic ML anomaly scanning and bill-shock alerts. */
-@Component
-class AiJobs {
-    private static final Logger LOG = LoggerFactory.getLogger(AiJobs.class);
-    private final AiService ai;
-
-    AiJobs(AiService ai) {
-        this.ai = ai;
-    }
-
-    @Async
-    @EventListener(ApplicationReadyEvent.class)
-    void afterStartup() {
-        scan();
-        alerts();
-    }
-
-    @Scheduled(cron = "${gridiq.ml.scan-cron:0 0 */6 * * *}", zone = "Asia/Kolkata")
-    void scan() {
-        try {
-            int found = ai.scanAnomalies("gridiq-anomaly-scan");
-            LOG.info("Anomaly scan recorded {} new anomalies", found);
-        } catch (RuntimeException error) {
-            LOG.warn("Anomaly scan failed ({})", error.getClass().getSimpleName());
-        }
-    }
-
-    @Scheduled(cron = "${gridiq.ml.budget-cron:0 30 7 * * *}", zone = "Asia/Kolkata")
-    void alerts() {
-        try {
-            int alerts = ai.budgetAlerts("gridiq-budget-watch");
-            LOG.info("Budget watch published {} alerts", alerts);
-        } catch (RuntimeException error) {
-            LOG.warn("Budget watch failed ({})", error.getClass().getSimpleName());
-        }
-    }
 }

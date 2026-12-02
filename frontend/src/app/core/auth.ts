@@ -71,9 +71,12 @@ export class AuthStore {
     return this.refreshing;
   }
 
+  /** Ends the session on the server and always signs out locally, even if the server call fails. */
   async logout(): Promise<void> {
     try {
       await firstValueFrom(this.http.post('/api/v1/auth/logout', null, { headers: SESSION_HEADER }));
+    } catch {
+      // The refresh cookie expires on its own; the user is signed out here either way.
     } finally {
       this.clear();
       await this.router.navigateByUrl('/auth/login');

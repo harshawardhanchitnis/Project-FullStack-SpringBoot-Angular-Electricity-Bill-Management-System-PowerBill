@@ -102,9 +102,11 @@ class ForecastService {
         // Solar credit carried from last month's bill offsets this cycle's imports, exactly as the bill will.
         BigDecimal openingCredit = netMetered ? billing.openingCredit(point.meterId(), cycle) : ZERO;
         var quotes = new LinkedHashMap<String, TariffPricing.Quote>();
+        // Price each band edge along a day-by-day path whose total is that edge of the combined band.
+        Bands priced = bands.combinedPath();
         for (var band : List.of("p10", "p50", "p90")) {
             var intervals = new ArrayList<>(actual);
-            for (var day : bands.daily()) {
+            for (var day : priced.daily()) {
                 intervals.addAll(synthesize(day.day(), day.value(band), dailyExport, shape));
             }
             quotes.put(band, pricing.price(plan, point.sanctionedLoadKw(), netMetered, openingCredit, intervals));
@@ -138,7 +140,7 @@ class ForecastService {
                 .map(MeterUsage.DailyUsage::importKwh).reduce(ZERO, BigDecimal::add);
         return new Forecast(point.meterId(), point.meterSerial(), cycle.toString(), today, (int) ChronoUnit.DAYS.between(
                 start, today), cycle.lengthOfMonth(), scale(toDateKwh), scale(toDateExport),
-                new Band(scale(toDateKwh.add(bands.total("p10"))), scale(p50Kwh), scale(toDateKwh.add(bands.total("p90")))),
+                new Band(scale(toDateKwh.add(priced.total("p10"))), scale(p50Kwh), scale(toDateKwh.add(priced.total("p90")))),
                 new Band(quotes.get("p10").totalInr(), quotes.get("p50").totalInr(), quotes.get("p90").totalInr()),
                 scale(lastMonth), nextSlabAt, daysToNextSlab, bands.daily(), bands.model(), source, bands.trendPct(),
                 quotes.get("p50").lineItems());
@@ -231,6 +233,33 @@ class ForecastService {
     record Bands(List<Day> daily, String model, BigDecimal trendPct) {
         BigDecimal total(String band) {
             return daily.stream().map(day -> day.value(band)).reduce(ZERO, BigDecimal::add);
+        }
+
+        /**
+         * Daily quantiles do not add up to quantiles of the total: summing every day's P10 assumes all days miss in the
+         * same direction. Days are combined as independent errors instead, so each side of the band is the root of the
+         * sum of squared daily half-widths. Every day's offset is scaled by the same factor, so the path still follows
+         * the daily shape and adds up to the combined band. The median is unchanged.
+         */
+        Bands combinedPath() {
+            double low = factor(daily.stream().mapToDouble(day -> day.p50().subtract(day.p10()).doubleValue()).toArray());
+            double high = factor(daily.stream().mapToDouble(day -> day.p90().subtract(day.p50()).doubleValue()).toArray());
+            var scaled = daily.stream().map(day -> new Day(day.day(),
+                    day.p50().subtract(day.p50().subtract(day.p10()).multiply(BigDecimal.valueOf(low))).max(ZERO),
+                    day.p50(), day.p50().add(day.p90().subtract(day.p50()).multiply(BigDecimal.valueOf(high)))))
+                    .toList();
+            return new Bands(scaled, model, trendPct);
+        }
+
+        /** Root-sum-square over plain sum of the half-widths: 1 for a single day, shrinking as days are added. */
+        private static double factor(double[] halfWidths) {
+            double sum = 0;
+            double squares = 0;
+            for (double width : halfWidths) {
+                sum += Math.max(width, 0);
+                squares += Math.max(width, 0) * Math.max(width, 0);
+            }
+            return sum == 0 ? 1 : Math.sqrt(squares) / sum;
         }
     }
 

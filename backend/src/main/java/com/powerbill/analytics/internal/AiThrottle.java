@@ -4,11 +4,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.UUID;
 
+import com.powerbill.common.LazyRedisBuckets;
 import io.github.bucket4j.BucketConfiguration;
-import io.github.bucket4j.distributed.ExpirationAfterWriteStrategy;
-import io.github.bucket4j.distributed.proxy.ProxyManager;
-import io.github.bucket4j.redis.lettuce.Bucket4jLettuce;
-import io.lettuce.core.RedisClient;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -24,15 +21,10 @@ class AiThrottle {
     static final int ASSISTANT_PER_MINUTE = 20;
     static final int FORECAST_PER_MINUTE = 30;
     private static final Duration MINUTE = Duration.ofMinutes(1);
-    private final ProxyManager<byte[]> buckets;
+    private final LazyRedisBuckets buckets;
 
     AiThrottle(LettuceConnectionFactory redis) {
-        if (!(redis.getNativeClient() instanceof RedisClient client)) {
-            throw new IllegalStateException("AI throttling requires a standalone Redis client.");
-        }
-        buckets = Bucket4jLettuce.casBasedBuilder(client)
-                .expirationAfterWrite(ExpirationAfterWriteStrategy.basedOnTimeForRefillingBucketUpToMax(MINUTE))
-                .build();
+        buckets = new LazyRedisBuckets(redis, MINUTE);
     }
 
     /** Takes one request from the user's bucket for the operation, or fails with 429 and a Retry-After header. */
@@ -42,7 +34,7 @@ class AiThrottle {
                 .addLimit(limit -> limit.capacity(perMinute).refillIntervally(perMinute, MINUTE)).build();
         long retryAfter;
         try {
-            var probe = buckets.getProxy(key, () -> configuration).tryConsumeAndReturnRemaining(1);
+            var probe = buckets.get().getProxy(key, () -> configuration).tryConsumeAndReturnRemaining(1);
             if (probe.isConsumed()) {
                 return;
             }

@@ -23,6 +23,7 @@ import com.powerbill.consumer.AccountDirectory;
 import com.powerbill.payment.PaymentEvents;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -62,6 +63,7 @@ class PaymentService {
         if (!account.status().equals("ACTIVE")) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Payments are unavailable for this account.");
         }
+        var gateway = gateways.checkout(); // 503 before any bill is locked when no gateway is configured
         String hash = WebhookSigner.sha256(billIds.stream().map(UUID::toString).sorted().toList() + "|" + method);
         var replay = replay(account.id(), key, hash);
         if (replay != null) {
@@ -79,7 +81,6 @@ class PaymentService {
         BigDecimal amount = payables.stream().map(BillingLedger.Payable::totalDue).reduce(ZERO, BigDecimal::add);
         UUID id = UUID.randomUUID();
         String reference = "PAY-" + token(12);
-        var gateway = gateways.checkout();
         var transaction = new PaymentStore.Transaction(id, reference, key, hash, account.id(), actor, gateway.provider(),
                 gateway.createOrder(id, amount, "INR"), null, method, amount, "INR", "INITIATED", null, false,
                 OffsetDateTime.ofInstant(now.plus(CHECKOUT_TTL), ZoneOffset.UTC),
@@ -117,6 +118,7 @@ class PaymentService {
     }
 
     @Scheduled(fixedDelayString = "${gridiq.payments.expiry-sweep:PT5M}")
+    @SchedulerLock(name = "payments-expire-checkouts", lockAtMostFor = "PT4M")
     void expireStaleCheckouts() {
         store.expireStale(Instant.now());
     }
@@ -245,16 +247,25 @@ class SandboxGateway {
     private final PaymentSettlement settlement;
     private final WebhookSigner signer;
     private final ObjectMapper json;
+    private final PaymentGateways gateways;
 
-    SandboxGateway(PaymentService payments, PaymentSettlement settlement, WebhookSigner signer, ObjectMapper json) {
+    SandboxGateway(PaymentService payments, PaymentSettlement settlement, WebhookSigner signer, ObjectMapper json,
+            PaymentGateways gateways) {
         this.payments = payments;
         this.settlement = settlement;
         this.signer = signer;
         this.json = json;
+        this.gateways = gateways;
     }
 
-    /** Builds and signs the event a gateway would send, then processes it as an inbound webhook. */
+    /**
+     * Builds and signs the event a gateway would send, then processes it as an inbound webhook. Answers 404 unless the
+     * sandbox is enabled, because otherwise any customer could approve their own payment.
+     */
     PaymentService.Payment confirm(UUID accountId, UUID id, String outcome, Instant occurredAt) {
+        if (!gateways.sandboxEnabled()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Not found.");
+        }
         var payment = payments.owned(accountId, id);
         if (!payment.gatewayProvider().equals("SANDBOX")) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "This payment does not use the sandbox gateway.");

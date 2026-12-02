@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
@@ -60,22 +61,43 @@ class SandboxPaymentGateway implements PaymentGateway {
     }
 }
 
-/** Resolves the adapter used for new checkouts and the one that owns an inbound webhook. */
+/**
+ * Resolves the adapter used for new checkouts and the one that owns an inbound webhook. The sandbox lets a signed-in
+ * customer approve their own payment, so it is available only when {@code gridiq.payments.sandbox-enabled} is true,
+ * which the development profile sets. Without it there is no adapter, and online payments are unavailable.
+ */
 @Component
 class PaymentGateways {
     private final List<PaymentGateway> gateways;
+    private final boolean sandboxEnabled;
 
-    PaymentGateways(List<PaymentGateway> gateways) {
+    PaymentGateways(List<PaymentGateway> gateways,
+            @Value("${gridiq.payments.sandbox-enabled:false}") boolean sandboxEnabled) {
         this.gateways = gateways;
+        this.sandboxEnabled = sandboxEnabled;
     }
 
-    /** The adapter for new checkouts. Only the sandbox is configured today. */
+    /** Whether any adapter can take a new payment. */
+    boolean canCharge() {
+        return sandboxEnabled;
+    }
+
+    boolean sandboxEnabled() {
+        return sandboxEnabled;
+    }
+
+    /** The adapter for new checkouts. Only the sandbox is implemented today. */
     PaymentGateway checkout() {
+        if (!canCharge()) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "Online payments are not available. No payment gateway is configured.");
+        }
         return byProvider("SANDBOX");
     }
 
     PaymentGateway byWebhook(String name) {
-        return gateways.stream().filter(gateway -> gateway.webhookName().equals(name)).findFirst()
+        return gateways.stream().filter(gateway -> gateway.webhookName().equals(name))
+                .filter(gateway -> sandboxEnabled || !gateway.provider().equals("SANDBOX")).findFirst()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Unknown payment provider."));
     }
 

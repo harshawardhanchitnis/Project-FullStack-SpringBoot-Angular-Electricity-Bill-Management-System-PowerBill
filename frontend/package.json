@@ -46,6 +46,7 @@
     "vitest": "4.1.12"
   },
   "overrides": {
-    "@vitest/browser-playwright": "4.1.12"
+    "@vitest/browser-playwright": "4.1.12",
+    "tar": "^8.0.5"
   }
 }

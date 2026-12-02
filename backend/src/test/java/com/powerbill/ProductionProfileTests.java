@@ -1,0 +1,74 @@
+package com.powerbill;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.net.URI;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+/**
+ * Boots the Core API with only the production profile, the way a deployment runs it, and checks the settings that
+ * differ from development: forwarded client addresses, no payment sandbox, and no metrics on the API port.
+ */
+@ActiveProfiles(profiles = "prod", inheritProfiles = false)
+class ProductionProfileTests extends IntegrationTestSupport {
+
+    @DynamicPropertySource
+    static void production(DynamicPropertyRegistry config) {
+        // Production refuses to start without a real webhook secret; development generates one.
+        config.add("gridiq.payments.webhook-secret", () -> UUID.randomUUID() + "-" + UUID.randomUUID());
+    }
+
+    @Test
+    void ratesLimitEachForwardedClientSeparately() throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        for (int attempt = 0; attempt < 3; attempt++) {
+            var accepted = register("rate-" + suffix + "-" + attempt + "@example.test", "203.0.113.10");
+            assertThat(accepted.statusCode()).withFailMessage(accepted.body()).isEqualTo(202);
+        }
+        // The fourth sign-up from the same client is refused, but a different client behind the same proxy is not.
+        assertThat(register("rate-" + suffix + "-3@example.test", "203.0.113.10").statusCode()).isEqualTo(429);
+        assertThat(register("rate-" + suffix + "-4@example.test", "203.0.113.11").statusCode()).isEqualTo(202);
+    }
+
+    @Test
+    void offersNoPaymentSandboxAndNoGatewayToCheckOutWith() throws Exception {
+        String email = "prod-" + UUID.randomUUID().toString().substring(0, 8) + "@example.test";
+        var registered = register(email, "203.0.113.20");
+        assertThat(registered.statusCode()).withFailMessage(registered.body()).isEqualTo(202);
+        var verified = call("POST", "/auth/verify-email",
+                Map.of("token", mailToken(email, "Welcome to PowerBill GridIQ")), null, null);
+        assertThat(verified.statusCode()).withFailMessage(verified.body()).isEqualTo(204);
+        String customer = token(login(email, CUSTOMER_PASSWORD));
+
+        // A customer cannot approve their own payment, and the sandbox webhook is not routed.
+        var confirm = call("POST", "/payments/sandbox/" + UUID.randomUUID() + "/confirm",
+                Map.of("outcome", "SUCCEEDED"), customer, null);
+        assertThat(confirm.statusCode()).withFailMessage(confirm.body()).isEqualTo(404);
+        assertThat(call("POST", "/webhooks/payments/sandbox", Map.of("id", "evt_test"), null, null).statusCode())
+                .isEqualTo(404);
+        var checkout = call("POST", "/payments/checkout", Map.of("billIds", List.of(UUID.randomUUID()),
+                "paymentMethod", "UPI"), customer, null, Map.of("Idempotency-Key", UUID.randomUUID().toString()));
+        assertThat(checkout.statusCode()).withFailMessage(checkout.body()).isEqualTo(503);
+    }
+
+    @Test
+    void servesNoMetricsOnTheApiPort() throws Exception {
+        var metrics = client.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/actuator/prometheus"))
+                .build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(metrics.statusCode()).isEqualTo(404);
+    }
+
+    private HttpResponse<String> register(String email, String clientAddress) throws Exception {
+        return call("POST", "/auth/register", registration(email, "9876512345"), null, null,
+                Map.of("X-Forwarded-For", clientAddress));
+    }
+}

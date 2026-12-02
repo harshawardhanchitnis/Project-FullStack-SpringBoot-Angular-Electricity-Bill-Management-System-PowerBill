@@ -48,7 +48,7 @@ public interface BillingLedger {
 
     record BillHeader(UUID id, String billNumber, UUID accountId, UUID meterId, YearMonth period,
             BigDecimal importKwh, BigDecimal exportKwh, BigDecimal totalAmount, BigDecimal outstanding,
-            String status, LocalDate dueDate) {}
+            String status, LocalDate dueDate, BigDecimal debitNoteTotal) {}
 
     record Receivables(int openBills, int overdueBills, BigDecimal principalDue, BigDecimal lateFeesDue,
             LocalDate nextDueDate) {

@@ -20,5 +20,8 @@ vulnerabilities:
     statement: TLS 1.3 request-body loop; GridIQ has no ssl listener, so this container serves plain HTTP only.
     expired_at: 2027-01-31
   - id: CVE-2026-123634
-    statement: Resolver use-after-free needs an SSI or mirror subrequest; GridIQ uses neither.
+    statement: >-
+      Resolver use-after-free. It needs proxy_pass with variables together with an SSI or mirror subrequest that
+      resolves the same name. GridIQ's resolver only re-resolves the fixed upstream groups (server ... resolve), its
+      proxy_pass targets those named upstreams without variables, and it uses no SSI or mirror (F5 K000163925).
     expired_at: 2027-01-31
