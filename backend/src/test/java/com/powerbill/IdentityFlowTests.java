@@ -6,7 +6,9 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.math.BigDecimal;
+import java.net.http.HttpResponse;
 import java.util.Map;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
@@ -23,10 +25,15 @@ class IdentityFlowTests extends IntegrationTestSupport {
         assertThat(registered.statusCode()).withFailMessage(registered.body()).isEqualTo(202);
         assertThat(registered.body()).doesNotContain(CUSTOMER_PASSWORD, "passwordHash", "password_hash");
 
-        // An unverified customer cannot sign in, even with the right password; each attempt resends the link.
-        var early = call("POST", "/auth/login", Map.of("email", email, "password", CUSTOMER_PASSWORD), null, null);
-        assertThat(early.statusCode()).withFailMessage(early.body()).isEqualTo(403);
-        assertThat(json(early).path("detail").asText()).contains("Verify your email");
+        // An unverified customer cannot sign in, even with the right password. Sign-in attempts resend the link at
+        // most every 15 minutes, so knowing the password does not let anyone flood the address with emails.
+        for (int attempt = 0; attempt < 3; attempt++) {
+            var early = call("POST", "/auth/login", Map.of("email", email, "password", CUSTOMER_PASSWORD), null, null);
+            assertThat(early.statusCode()).withFailMessage(early.body()).isEqualTo(403);
+            assertThat(json(early).path("detail").asText()).contains("Verify your email");
+        }
+        assertThat(db.sql("SELECT count(*) FROM email_verification_tokens t JOIN users u ON u.id=t.user_id"
+                + " WHERE u.email=?").param(email).query(Long.class).single()).isOne();
         assertThat(call("POST", "/auth/login", Map.of("email", email, "password", "wrong-password-123"), null, null)
                 .statusCode()).isEqualTo(401);
 
@@ -37,9 +44,19 @@ class IdentityFlowTests extends IntegrationTestSupport {
         assertThat(mailArrived(email, "Someone tried to create a GridIQ account")).isTrue();
         assertThat(db.sql("SELECT count(*) FROM users WHERE email=?").param(email).query(Long.class).single()).isOne();
 
-        var verified = call("POST", "/auth/verify-email",
-                Map.of("token", mailToken(email, "Welcome to PowerBill GridIQ")), null, null);
+        // The link verifies the address only with the account's password, so whoever owns the inbox cannot
+        // unknowingly activate an account that someone else registered with a password of their own.
+        String link = mailToken(email, "Welcome to PowerBill GridIQ");
+        var wrong = call("POST", "/auth/verify-email", Map.of("token", link, "password", "someone-elses-pass"),
+                null, null);
+        assertThat(wrong.statusCode()).withFailMessage(wrong.body()).isEqualTo(400);
+        assertThat(json(wrong).path("detail").asText()).contains("not the password");
+        assertThat(db.sql("SELECT email_verified FROM users WHERE email=?").param(email).query(Boolean.class).single())
+                .isFalse();
+        var verify = Map.of("token", link, "password", CUSTOMER_PASSWORD);
+        var verified = call("POST", "/auth/verify-email", verify, null, null);
         assertThat(verified.statusCode()).withFailMessage(verified.body()).isEqualTo(204);
+        assertThat(call("POST", "/auth/verify-email", verify, null, null).statusCode()).isEqualTo(400);
         String owner = token(login(email, CUSTOMER_PASSWORD));
         var data = json(call("GET", "/consumers/me", null, owner, null));
         assertThat(data.path("account").path("accountType").asText()).isEqualTo("RESIDENTIAL");
@@ -62,6 +79,24 @@ class IdentityFlowTests extends IntegrationTestSupport {
         String hash = db.sql("SELECT password_hash FROM users WHERE email=?").param(email).query(String.class).single();
         assertThat(hash).startsWith("$argon2id$").doesNotContain(CUSTOMER_PASSWORD);
         assertThat(json(call("GET", "/auth/me", null, owner, null)).path("emailVerified").asBoolean()).isTrue();
+    }
+
+    @Test
+    void ratesLimitEachForwardedClientSeparately() throws Exception {
+        // The test client connects over loopback, which is trusted as a proxy by default, like Nginx in Compose.
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        for (int attempt = 0; attempt < 3; attempt++) {
+            var accepted = registerAs("rate-" + suffix + "-" + attempt + "@example.test", "203.0.113.10");
+            assertThat(accepted.statusCode()).withFailMessage(accepted.body()).isEqualTo(202);
+        }
+        // The fourth sign-up from the same client is refused, but a different client behind the same proxy is not.
+        assertThat(registerAs("rate-" + suffix + "-3@example.test", "203.0.113.10").statusCode()).isEqualTo(429);
+        assertThat(registerAs("rate-" + suffix + "-4@example.test", "203.0.113.11").statusCode()).isEqualTo(202);
+    }
+
+    private HttpResponse<String> registerAs(String email, String client) throws Exception {
+        return call("POST", "/auth/register", registration(email, "9876512345"), null, null,
+                Map.of("X-Forwarded-For", client));
     }
 
     @Test

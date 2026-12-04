@@ -44,6 +44,8 @@ class ForecastResponse(BaseModel):
     trendPct: float | None
     model: str
     backtestMapePct: float | None
+    # Backtest origins behind predictedKwhP10/P90; 0 means too little history, so the daily quantiles were added.
+    bandBacktestOrigins: int
 
 
 class HourlyReading(BaseModel):

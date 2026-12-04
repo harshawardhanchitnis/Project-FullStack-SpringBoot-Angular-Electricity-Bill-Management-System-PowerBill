@@ -66,11 +66,19 @@ services:
       PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-}
       INTERNAL_ML_API_KEY: ${INTERNAL_ML_API_KEY:-}
       ML_SERVICE_URL: http://ml-service:8000
+      # Only the Nginx container may set X-Forwarded-For: its address on the edge network. A regular expression; in a
+      # dotted IPv4 address the dots can only match that one address.
+      TRUSTED_PROXIES: ${EDGE_NETWORK:-10.213.80}.2
     volumes:
       - postgres-credentials:/run/gridiq/db:ro
       - redis-credentials:/run/gridiq/cache:ro
       - ml-credentials:/run/gridiq/ml:ro
-    networks: [app, data]
+    networks:
+      app:
+      data:
+      edge:
+        # Fixed, so Nginx resolves the name once and needs no runtime resolver.
+        ipv4_address: ${EDGE_NETWORK:-10.213.80}.3
     depends_on:
       postgres-timescale:
         condition: service_healthy
@@ -111,7 +119,9 @@ services:
       dockerfile: frontend/Dockerfile
     ports:
       - "${COMPOSE_BIND_ADDRESS:-127.0.0.1}:${WEB_PORT:-8080}:8080"
-    networks: [app]
+    networks:
+      edge:
+        ipv4_address: ${EDGE_NETWORK:-10.213.80}.2
     depends_on:
       backend:
         condition: service_healthy
@@ -125,6 +135,14 @@ networks:
   app:
   data:
     internal: true
+  # Nginx and the Core API only, both at fixed addresses. The Core API trusts X-Forwarded-For from Nginx's address
+  # alone (TRUSTED_PROXIES), not from any other container or published port, and Nginx reaches the Core API without a
+  # runtime DNS resolver. Set EDGE_NETWORK (the first three octets) if the subnet clashes with a local network or a
+  # second copy of the stack runs on the same machine.
+  edge:
+    ipam:
+      config:
+        - subnet: ${EDGE_NETWORK:-10.213.80}.0/29
 
 volumes:
   postgres-data:

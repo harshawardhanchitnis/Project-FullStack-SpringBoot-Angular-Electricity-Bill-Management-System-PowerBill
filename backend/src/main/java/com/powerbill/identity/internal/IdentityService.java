@@ -1,5 +1,6 @@
 package com.powerbill.identity.internal;
 
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Locale;
@@ -22,6 +23,8 @@ import org.springframework.web.server.ResponseStatusException;
 
 @Service
 class IdentityService implements CustomerIdentity {
+    private static final Duration VERIFICATION_RESEND_COOLDOWN = Duration.ofMinutes(15);
+
     private final IdentityStore store;
     private final PasswordEncoder passwords;
     private final JwtEncoder encoder;
@@ -107,13 +110,15 @@ class IdentityService implements CustomerIdentity {
         String token = SecurityTokens.newOpaqueToken();
         store.createVerification(userId, SecurityTokens.digest(token), now().plusDays(1));
         events.publishEvent(new IdentityMail.Mail(email, "Welcome to PowerBill GridIQ",
-                "Verify your email address to finish setting up your GridIQ account.",
-                "/auth/verify-email", token));
+                "Verify your email address to finish setting up your GridIQ account. The link asks for the password"
+                        + " chosen when the account was created. If you did not create it, ignore this email: the"
+                        + " account cannot be used until it is verified.", "/auth/verify-email", token));
     }
 
     /**
      * Customers sign in only after verifying their email. The check runs after the password matched, so the 403 tells
-     * nothing to someone who does not know the password; a fresh link is sent each time, within the login rate limit.
+     * nothing to someone who does not know the password. A fresh link is sent at most once per cooldown, so whoever
+     * knows the password cannot use sign-in attempts to flood the address with verification emails.
      */
     @Transactional(noRollbackFor = EmailNotVerified.class)
     Optional<Session> login(String rawEmail, String password, RequestContext request) {
@@ -140,7 +145,9 @@ class IdentityService implements CustomerIdentity {
         }
         store.loginFailure(user.id(), 0, null);
         if (user.role().equals("CUSTOMER") && !user.emailVerified()) {
-            sendVerification(user.id(), user.email());
+            if (!store.verificationSentSince(user.id(), now().minus(VERIFICATION_RESEND_COOLDOWN))) {
+                sendVerification(user.id(), user.email());
+            }
             audit("LOGIN_REJECTED", user.id(), user.role(), request, Map.of("reason", "EMAIL_NOT_VERIFIED"));
             throw new EmailNotVerified();
         }
@@ -151,7 +158,16 @@ class IdentityService implements CustomerIdentity {
     /** Raised after a correct password for a customer who has not verified their email yet. */
     static final class EmailNotVerified extends ResponseStatusException {
         EmailNotVerified() {
-            super(HttpStatus.FORBIDDEN, "Verify your email address to sign in. We have sent you a new link.");
+            super(HttpStatus.FORBIDDEN, "Verify your email address to sign in. Use the link in the email we sent you;"
+                    + " a new link is sent at most every 15 minutes.");
+        }
+    }
+
+    /** Raised when a verification link is opened with a password that does not belong to the account. */
+    static final class VerificationPasswordMismatch extends ResponseStatusException {
+        VerificationPasswordMismatch() {
+            super(HttpStatus.BAD_REQUEST, "That is not the password for this account. Enter the password chosen when"
+                    + " the account was created, or reset the password to choose a new one.");
         }
     }
 
@@ -229,12 +245,26 @@ class IdentityService implements CustomerIdentity {
         audit("PASSWORD_RESET", user.id(), user.role(), request, Map.of());
     }
 
-    @Transactional
-    void verifyEmail(String rawToken, RequestContext request) {
+    /**
+     * Verifies the address only together with the account password. Anyone can register someone else's address, so a
+     * link alone would let the address owner unknowingly activate an account whose password a stranger chose. With
+     * the password required, such an account stays unusable; the owner takes it over with a password reset instead.
+     */
+    @Transactional(noRollbackFor = VerificationPasswordMismatch.class)
+    void verifyEmail(String rawToken, String password, RequestContext request) {
         throttle.acquire("verify", request, "", 10);
-        UUID id = store.verifyEmail(SecurityTokens.digest(rawToken)).orElseThrow(IdentityService::invalidLink);
-        store.markVerified(id);
-        audit("EMAIL_VERIFIED", id, "CUSTOMER", request, Map.of());
+        String hash = SecurityTokens.digest(rawToken);
+        var user = store.verificationUser(hash).flatMap(id -> store.byId(id, true))
+                .orElseThrow(IdentityService::invalidLink);
+        if (!passwords.matches(password, user.passwordHash())) {
+            audit("EMAIL_VERIFICATION_REJECTED", user.id(), user.role(), request, Map.of());
+            throw new VerificationPasswordMismatch();
+        }
+        if (store.verifyEmail(hash).isEmpty()) {
+            throw invalidLink();
+        }
+        store.markVerified(user.id());
+        audit("EMAIL_VERIFIED", user.id(), user.role(), request, Map.of());
     }
 
     @Transactional

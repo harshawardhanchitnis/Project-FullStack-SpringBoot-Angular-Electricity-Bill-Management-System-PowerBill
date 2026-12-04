@@ -9,13 +9,29 @@ export function demoEmail(name: string): string {
 }
 
 /** Collects uncaught errors and console errors so each journey can assert a clean console. */
-export function watchConsole(page: Page): string[] {
+export async function watchConsole(page: Page): Promise<string[]> {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => {
     if (message.type() === 'error') errors.push(message.text());
   });
+  // Some browser errors, such as "ResizeObserver loop completed with undelivered notifications", reach window.onerror
+  // without an Error object and without a console message, so forward every window error event to the console.
+  await page.addInitScript(() =>
+    window.addEventListener('error', (event) => console.error(`window error: ${event.message}`)),
+  );
   return errors;
+}
+
+/** Waits for the page's charts to draw, then nudges the viewport so every chart's resize observer fires. */
+export async function exerciseCharts(page: Page): Promise<void> {
+  await expect(page.locator('canvas').first()).toBeVisible();
+  const size = page.viewportSize();
+  if (size) {
+    await page.setViewportSize({ width: size.width - 17, height: size.height });
+    await page.setViewportSize(size);
+  }
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 }
 
 export async function signIn(page: Page, name: string, landing: RegExp): Promise<void> {

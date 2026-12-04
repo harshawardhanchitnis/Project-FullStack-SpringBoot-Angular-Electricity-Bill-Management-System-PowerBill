@@ -74,7 +74,7 @@ class AutoPayService {
 
     /** Daily catch-up for bills issued before the mandate was set up or while a charge could not complete. */
     @Scheduled(cron = "${gridiq.payments.auto-pay-cron:0 30 6 * * *}", zone = "Asia/Kolkata")
-    @SchedulerLock(name = "payments-auto-pay-sweep", lockAtMostFor = "PT1H")
+    @SchedulerLock(name = "payments-auto-pay-sweep", lockAtMostFor = "PT1H", lockAtLeastFor = "PT5M")
     void sweep() {
         int settled = run();
         if (settled > 0) {
