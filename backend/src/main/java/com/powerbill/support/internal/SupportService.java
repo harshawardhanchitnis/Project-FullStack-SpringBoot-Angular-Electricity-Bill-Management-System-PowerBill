@@ -192,7 +192,7 @@ class SupportService implements SupportDirectory {
     }
 
     @Scheduled(fixedDelayString = "${gridiq.support.sla-sweep:PT5M}", initialDelayString = "PT30S")
-    @SchedulerLock(name = "support-sla-sweep", lockAtMostFor = "PT4M")
+    @SchedulerLock(name = "support-sla-sweep", lockAtMostFor = "PT4M", lockAtLeastFor = "PT4M")
     @Transactional
     public void flagBreaches() {
         for (var complaint : store.markBreaches()) {

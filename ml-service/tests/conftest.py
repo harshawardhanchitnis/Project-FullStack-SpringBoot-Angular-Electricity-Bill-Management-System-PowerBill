@@ -1,3 +1,8 @@
+import os
+
+# As in the image: one OpenMP thread per process. Oversubscribed OpenMP makes the forecasts several times slower.
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+
 import pytest
 from fastapi.testclient import TestClient
 

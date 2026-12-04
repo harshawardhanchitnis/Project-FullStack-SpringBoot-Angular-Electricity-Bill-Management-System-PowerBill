@@ -83,9 +83,11 @@ export class EChart {
   private readonly theme = inject(ThemeStore);
   private chart: ECharts | null = null;
   private observer: ResizeObserver | null = null;
+  private frame = 0;
 
   constructor() {
     inject(DestroyRef).onDestroy(() => {
+      cancelAnimationFrame(this.frame);
       this.observer?.disconnect();
       this.chart?.dispose();
     });
@@ -102,7 +104,13 @@ export class EChart {
     if (!this.chart) {
       this.chart = echarts.init(element, undefined, { renderer: 'canvas' });
       if (typeof ResizeObserver !== 'undefined') {
-        this.observer = new ResizeObserver(() => this.chart?.resize());
+        // Resizing inside the callback changes layout while the browser is still delivering observations, which it
+        // reports as "ResizeObserver loop completed with undelivered notifications". Resize on the next frame instead,
+        // once per frame however many observations arrive.
+        this.observer = new ResizeObserver(() => {
+          cancelAnimationFrame(this.frame);
+          this.frame = requestAnimationFrame(() => this.chart?.resize());
+        });
         this.observer.observe(element);
       }
     }

@@ -13,10 +13,11 @@ return `{content, page, size, totalElements}`.
 | Method and path | Who | Result |
 | --- | --- | --- |
 | `POST /auth/register` | Anyone | Always answers 202 with the same body. A new address gets a residential account, premise and default meter plus a verification link; an address that already has an account gets an email to its owner instead |
-| `POST /auth/login` | Anyone | Returns a 15-minute access token and sets the `gridiq_refresh` HttpOnly cookie. Limited to 5 attempts a minute per client and email. A customer whose email is not verified gets 403, after a correct password only, and a new verification link |
+| `POST /auth/login` | Anyone | Returns a 15-minute access token and sets the `gridiq_refresh` HttpOnly cookie. Limited to 5 attempts a minute per client and email. A customer whose email is not verified gets 403, after a correct password only, and a new verification link at most every 15 minutes |
 | `POST /auth/refresh` | Cookie holder | Rotates the refresh cookie. Requires `X-GridIQ-Session: 1`. Returns 204 when there is no cookie; reusing a rotated cookie revokes the session family |
 | `POST /auth/logout` | Cookie holder | Revokes the session family. Requires `X-GridIQ-Session: 1` |
-| `POST /auth/forgot-password`, `POST /auth/reset-password`, `POST /auth/verify-email` | Anyone | Email-token flows. Links carry the token in the URL fragment |
+| `POST /auth/forgot-password`, `POST /auth/reset-password` | Anyone | Email-token flows. Links carry the token in the URL fragment. A completed reset also verifies the email |
+| `POST /auth/verify-email` | Anyone | Takes the emailed token and the account password, so an account someone else registered with your address cannot be activated by clicking the link; 400 if the password does not match |
 | `POST /auth/change-password`, `GET /auth/me`, `PATCH /auth/me/preferences` | Signed in | Password change signs out other sessions; preferences are `theme` and `budgetAlerts` |
 | `GET /ops/staff` | Staff | Active agents and engineers for assignment |
 | `GET, POST /ops/users`, `PATCH /ops/users/{id}` | Super admin | Create staff, change role or status. Changes revoke the user's sessions |

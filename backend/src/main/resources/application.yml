@@ -38,8 +38,14 @@ spring:
           enabled: false
 server:
   # Nginx always sits in front and overwrites X-Forwarded-For with the client address, so the Core API reads the
-  # real client for rate limits and the audit trail. Tomcat trusts it only from private-network proxies.
+  # real client for rate limits and the audit trail. Tomcat honours the header only from the peers in
+  # TRUSTED_PROXIES (a Java regular expression over the peer IP): loopback by default, and the Nginx container's
+  # pinned address in docker-compose.yml. A caller that reaches the API port any other way is identified by its own
+  # address, whatever X-Forwarded-For it sends.
   forward-headers-strategy: native
+  tomcat:
+    remoteip:
+      internal-proxies: '${TRUSTED_PROXIES:127\.\d+\.\d+\.\d+|0:0:0:0:0:0:0:1}'
   error:
     include-message: never
     include-stacktrace: never

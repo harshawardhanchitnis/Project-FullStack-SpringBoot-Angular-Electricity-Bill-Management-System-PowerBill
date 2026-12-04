@@ -121,6 +121,18 @@ class IdentityStore {
                 .params(hash, userId, expires).update();
     }
 
+    boolean verificationSentSince(UUID userId, OffsetDateTime since) {
+        return db.sql("SELECT EXISTS (SELECT 1 FROM email_verification_tokens WHERE user_id=? AND created_at>?)")
+                .params(userId, since).query(Boolean.class).single();
+    }
+
+    Optional<UUID> verificationUser(String hash) {
+        return db.sql("""
+                SELECT user_id FROM email_verification_tokens
+                WHERE token_hash=? AND used_at IS NULL AND expires_at>now()
+                """).param(hash).query(UUID.class).optional();
+    }
+
     Optional<UUID> verifyEmail(String hash) {
         return db.sql("""
                 UPDATE email_verification_tokens SET used_at=now()

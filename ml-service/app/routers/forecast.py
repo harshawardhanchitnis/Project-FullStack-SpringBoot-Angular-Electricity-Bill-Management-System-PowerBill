@@ -18,9 +18,11 @@ def forecast(request: ForecastRequest) -> ForecastResponse:
     return ForecastResponse(
         meterId=request.meterId,
         horizonDays=len(result.bands),
-        predictedKwhP10=round(sum(b.p10 for b in result.bands), 2),
-        predictedKwhP50=round(sum(b.p50 for b in result.bands), 2),
-        predictedKwhP90=round(sum(b.p90 for b in result.bands), 2),
+        # The cycle band is calibrated on backtests, not added up from the daily quantiles (see forecaster).
+        predictedKwhP10=result.total_p10,
+        predictedKwhP50=result.total_p50,
+        predictedKwhP90=result.total_p90,
+        bandBacktestOrigins=result.band_origins,
         daily=[DailyBand(day=b.day, p10=b.p10, p50=b.p50, p90=b.p90) for b in result.bands],
         trendPct=result.trend_pct,
         model=result.model,

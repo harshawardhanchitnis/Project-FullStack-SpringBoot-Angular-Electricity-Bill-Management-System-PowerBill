@@ -118,7 +118,7 @@ class PaymentService {
     }
 
     @Scheduled(fixedDelayString = "${gridiq.payments.expiry-sweep:PT5M}")
-    @SchedulerLock(name = "payments-expire-checkouts", lockAtMostFor = "PT4M")
+    @SchedulerLock(name = "payments-expire-checkouts", lockAtMostFor = "PT4M", lockAtLeastFor = "PT4M")
     void expireStaleCheckouts() {
         store.expireStale(Instant.now());
     }

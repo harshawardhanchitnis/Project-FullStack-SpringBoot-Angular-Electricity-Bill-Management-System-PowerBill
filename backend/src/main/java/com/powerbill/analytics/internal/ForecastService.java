@@ -164,11 +164,14 @@ class ForecastService {
             daily.add(new Day(LocalDate.parse(day.path("day").asText()), positive(day.path("p10")),
                     positive(day.path("p50")), positive(day.path("p90"))));
         }
+        // The cycle totals are calibrated by the ML service against its own past errors on this meter; the daily
+        // quantiles cannot simply be added up or combined as independent days.
         return new Bands(daily, response.path("model").asText("ml"),
-                response.hasNonNull("trendPct") ? response.path("trendPct").decimalValue() : null);
+                response.hasNonNull("trendPct") ? response.path("trendPct").decimalValue() : null,
+                positive(response.path("predictedKwhP10")), positive(response.path("predictedKwhP90")));
     }
 
-    private static Bands runRate(List<MeterUsage.DailyUsage> history, LocalDate today, int remaining) {
+    static Bands runRate(List<MeterUsage.DailyUsage> history, LocalDate today, int remaining) {
         var recent = history.subList(Math.max(0, history.size() - 14), history.size());
         BigDecimal mean = average(recent, false);
         double variance = recent.stream().mapToDouble(day -> Math.pow(day.importKwh().doubleValue() - mean.doubleValue(), 2))
@@ -178,7 +181,13 @@ class ForecastService {
         for (int index = 0; index < remaining; index++) {
             daily.add(new Day(today.plusDays(index), mean.subtract(spread).max(ZERO), mean, mean.add(spread)));
         }
-        return new Bands(daily, "run-rate (14-day mean)", null);
+        // The cycle total misses for two reasons: each day's own noise, independent across days, and the error of the
+        // 14-day mean itself, which every remaining day shares. Var(total) = n * var + n^2 * var / sample size.
+        double totalSpread = recent.isEmpty() ? 0 : 1.2816 * Math.sqrt(variance
+                * (remaining + (double) remaining * remaining / recent.size()));
+        BigDecimal median = mean.multiply(BigDecimal.valueOf(remaining));
+        BigDecimal half = BigDecimal.valueOf(totalSpread).setScale(4, RoundingMode.HALF_UP);
+        return new Bands(daily, "run-rate (14-day mean)", null, median.subtract(half).max(ZERO), median.add(half));
     }
 
     private static List<TariffPricing.Interval> synthesize(LocalDate day, BigDecimal importKwh, BigDecimal exportKwh,
@@ -230,36 +239,47 @@ class ForecastService {
         }
     }
 
-    record Bands(List<Day> daily, String model, BigDecimal trendPct) {
+    /**
+     * Daily quantiles plus the cycle band. The P10 and P90 totals come from the forecaster, not from the daily
+     * quantiles: adding every day's P10 assumes all days miss together, and combining them as independent days assumes
+     * they never do. Measured on backtests, the first was too wide and the second far too narrow.
+     */
+    record Bands(List<Day> daily, String model, BigDecimal trendPct, BigDecimal totalP10, BigDecimal totalP90) {
         BigDecimal total(String band) {
             return daily.stream().map(day -> day.value(band)).reduce(ZERO, BigDecimal::add);
         }
 
         /**
-         * Daily quantiles do not add up to quantiles of the total: summing every day's P10 assumes all days miss in the
-         * same direction. Days are combined as independent errors instead, so each side of the band is the root of the
-         * sum of squared daily half-widths. Every day's offset is scaled by the same factor, so the path still follows
-         * the daily shape and adds up to the combined band. The median is unchanged.
+         * A day-by-day path for pricing each edge of the band: every day's offset from its median is scaled by the
+         * same factor, so the path keeps the daily shape and adds up to the cycle total. The median is unchanged.
          */
         Bands combinedPath() {
-            double low = factor(daily.stream().mapToDouble(day -> day.p50().subtract(day.p10()).doubleValue()).toArray());
-            double high = factor(daily.stream().mapToDouble(day -> day.p90().subtract(day.p50()).doubleValue()).toArray());
-            var scaled = daily.stream().map(day -> new Day(day.day(),
-                    day.p50().subtract(day.p50().subtract(day.p10()).multiply(BigDecimal.valueOf(low))).max(ZERO),
-                    day.p50(), day.p50().add(day.p90().subtract(day.p50()).multiply(BigDecimal.valueOf(high)))))
-                    .toList();
-            return new Bands(scaled, model, trendPct);
+            BigDecimal median = total("p50");
+            BigDecimal[] low = spread(median.subtract(totalP10), daily.stream().map(day -> day.p50().subtract(day.p10())));
+            BigDecimal[] high = spread(totalP90.subtract(median), daily.stream().map(day -> day.p90().subtract(day.p50())));
+            var scaled = new ArrayList<Day>(daily.size());
+            for (int index = 0; index < daily.size(); index++) {
+                Day day = daily.get(index);
+                scaled.add(new Day(day.day(), day.p50().subtract(low[index]).max(ZERO), day.p50(),
+                        day.p50().add(high[index])));
+            }
+            return new Bands(scaled, model, trendPct, totalP10, totalP90);
         }
 
-        /** Root-sum-square over plain sum of the half-widths: 1 for a single day, shrinking as days are added. */
-        private static double factor(double[] halfWidths) {
-            double sum = 0;
-            double squares = 0;
-            for (double width : halfWidths) {
-                sum += Math.max(width, 0);
-                squares += Math.max(width, 0) * Math.max(width, 0);
+        /**
+         * Splits the cycle's half-width across the days in proportion to their own half-widths, or evenly when the
+         * daily quantiles have no width at all.
+         */
+        private static BigDecimal[] spread(BigDecimal cycleHalfWidth, java.util.stream.Stream<BigDecimal> dailyHalfWidths) {
+            BigDecimal[] widths = dailyHalfWidths.map(width -> width.max(ZERO)).toArray(BigDecimal[]::new);
+            BigDecimal target = cycleHalfWidth.max(ZERO);
+            BigDecimal sum = java.util.Arrays.stream(widths).reduce(ZERO, BigDecimal::add);
+            for (int index = 0; index < widths.length; index++) {
+                widths[index] = sum.signum() == 0
+                        ? target.divide(BigDecimal.valueOf(widths.length), 6, RoundingMode.HALF_UP)
+                        : target.multiply(widths[index]).divide(sum, 6, RoundingMode.HALF_UP);
             }
-            return sum == 0 ? 1 : Math.sqrt(squares) / sum;
+            return widths;
         }
     }
 

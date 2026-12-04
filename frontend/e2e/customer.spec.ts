@@ -1,10 +1,10 @@
 import { expect, test } from '@playwright/test';
-import { expectNoHorizontalScroll, mailToken, signIn, signInAs, watchConsole } from './support';
+import { exerciseCharts, expectNoHorizontalScroll, mailToken, signIn, signInAs, watchConsole } from './support';
 
 test.describe.configure({ mode: 'serial' });
 
 test('a customer reviews usage, pays a bill atomically and asks the Copilot', async ({ page }) => {
-  const errors = watchConsole(page);
+  const errors = await watchConsole(page);
   await signIn(page, 'customer07', /\/app\/dashboard$/);
   await expect(page.getByText('Projected bill this month')).toBeVisible();
   await expect(page.getByRole('meter', { name: /Energy used this cycle/ })).toBeVisible();
@@ -64,10 +64,11 @@ test('a customer raises a complaint linked to a bill and follows it', async ({ p
 for (const width of [375, 768, 1440]) {
   test(`customer pages fit a ${width}px viewport with a clean console`, async ({ page }) => {
     // CSP violations are reported as console errors, so this also proves style-src 'self' holds on every page.
-    const errors = watchConsole(page);
+    const errors = await watchConsole(page);
     await page.setViewportSize({ width, height: 900 });
     await signIn(page, 'customer02', /\/app\/dashboard$/);
     await expect(page.getByText('Projected bill this month')).toBeVisible();
+    await exerciseCharts(page);
     await expectNoHorizontalScroll(page);
     for (const path of ['/app/bills', '/app/energy', '/app/support', '/app/account']) {
       await page.goto(path);
@@ -97,7 +98,13 @@ test('a new customer registers, verifies the email and signs in', async ({ page 
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('Verify your email');
 
+  // The link confirms the address only with the account's password, so a stranger's sign-up stays unusable.
   await page.goto(`/auth/verify-email#token=${await mailToken(page.request, email)}`);
+  await page.getByLabel('Password', { exact: true }).fill('Someone-elses-pass-1');
+  await page.getByRole('button', { name: 'Verify email' }).click();
+  await expect(page.getByRole('alert')).toContainText('not the password');
+  await page.getByLabel('Password', { exact: true }).fill('A-strong-pass-2026!');
+  await page.getByRole('button', { name: 'Verify email' }).click();
   await expect(page.getByText('Your email address is verified.')).toBeVisible();
   await signInAs(page, email, 'A-strong-pass-2026!', /\/app\/dashboard$/);
   await page.getByRole('link', { name: 'Account & meters' }).click();

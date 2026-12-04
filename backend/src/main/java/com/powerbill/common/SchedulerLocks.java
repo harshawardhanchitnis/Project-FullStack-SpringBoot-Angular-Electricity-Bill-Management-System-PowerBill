@@ -12,7 +12,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
 /**
  * Scheduled jobs annotated with {@code @SchedulerLock} run on one Core API instance at a time. The lock is a row in
  * the {@code shedlock} table timed by the database clock, and it expires on its own if an instance dies mid-job.
- * Per-instance work, such as SSE heartbeats, stays unlocked.
+ * Each job also holds its lock for a minimum time ({@code lockAtLeastFor}, shorter than its interval): a quick job
+ * would otherwise release the lock before a second instance, firing the same tick a moment later, tries to take it,
+ * and both would run. Per-instance work, such as SSE heartbeats, stays unlocked.
  */
 @Configuration
 @EnableSchedulerLock(defaultLockAtMostFor = "PT30M")

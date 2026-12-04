@@ -61,7 +61,8 @@ from `frontend`.
 3. Open [GridIQ](http://127.0.0.1:8080/) and sign in with a [demo account](docs/DEMO_ACCOUNTS.md). The first start
    seeds 13 months of hourly readings, about 300 invoices, about 260 payments, support tickets, outages, anomalies and
    VEE exceptions, which takes about a minute. [Mailpit](http://127.0.0.1:8025/) shows every email the platform sends,
-   including the verification link a new account needs before it can sign in.
+   including the verification link a new account needs before it can sign in; the link asks for the account's
+   password, so nobody can activate an account that someone else registered with their address.
 
 Compose generates database, Redis and ML service credentials on first start and keeps them in named volumes. Only the
 web app and Mailpit bind to the host, on loopback. Stop the stack with `docker compose down`; add `-v` to delete the
@@ -79,9 +80,9 @@ Optional profiles:
 
 | Component | Command | Current result |
 | --- | --- | --- |
-| Core API, from `backend` | `./mvnw verify` (`mvnw.cmd verify` on Windows) | 62 tests: Testcontainers integration suites, a suite that boots the production profile, unit tests for late fees, forecast bands, the AI service and error handling, 26 tariff engine cases and the Spring Modulith boundary check; 87% line and 66% branch coverage, with the build failing below 85% and 60% (JaCoCo report in `target/site/jacoco`) |
-| ML service, from `ml-service` in a Python 3.12+ venv | `pip install -e '.[dev]'`, `ruff check .`, `pytest --cov=app` | 75 tests with 91% coverage, including forecast MAPE under 15%, midnight IST alignment, recall of three injected anomaly scenarios and the copilot grounding guard |
-| Frontend, from `frontend` | `npm ci`, `npm run lint`, `npm test`, `npm run build` | Lint clean, 121 unit tests, 344 kB initial bundle (91 kB gzipped) with no budget warnings |
+| Core API, from `backend` | `./mvnw verify` (`mvnw.cmd verify` on Windows) | 66 tests: Testcontainers integration suites, a suite that boots the production profile, scheduler-lock checks, unit tests for late fees, forecast bands, the AI service and error handling, 26 tariff engine cases and the Spring Modulith boundary check; 87% line and 66% branch coverage, with the build failing below 85% and 60% (JaCoCo report in `target/site/jacoco`) |
+| ML service, from `ml-service` in a Python 3.12+ venv | `pip install -e '.[dev]'`, `ruff check .`, `pytest --cov=app` | 77 tests with 91% coverage, including forecast MAPE under 15%, a cycle band that covers the true total at least 75% of the time at a nominal 80%, midnight IST alignment, recall of three injected anomaly scenarios and the copilot grounding guard |
+| Frontend, from `frontend` | `npm ci`, `npm run lint`, `npm test`, `npm run build` | Lint clean, 126 unit tests, 344 kB initial bundle (91 kB gzipped) with no budget warnings |
 | End-to-end, from `frontend` with the demo stack running | `E2E_DEMO_PASSWORD=<DEMO_PASSWORD> npm run e2e` (set `E2E_MAILPIT_URL` if Mailpit is not on port 8025) | 22 Playwright journeys covering security headers, registration with email verification, payments, Copilot, complaints, staff workflows, account switching, the command palette, VEE tools, the Kanban desk, auto-pay, and a clean console with no horizontal scroll at 375, 768 and 1440 px |
 | Load | see [k6-smoke.js](tests/load/k6-smoke.js); add `K6_PROFILE=mixed` for the mixed workload | Smoke, 25 virtual users: p95 of 10 ms with 0% errors over 7,405 requests. Mixed, 100 virtual users plus forecasts, Copilot chat and the executive overview: p95 of 9 ms (Copilot 35 ms) with 0% errors over 29,323 requests. k6's summaries are in [docs/load](docs/load) |
 

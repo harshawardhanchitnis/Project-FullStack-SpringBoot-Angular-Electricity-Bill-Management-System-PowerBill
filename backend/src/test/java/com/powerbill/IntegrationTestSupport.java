@@ -115,8 +115,8 @@ abstract class IntegrationTestSupport {
     String registerVerified(String email, String phone) throws Exception {
         var registered = registerFromNewClient(email, phone);
         assertThat(registered.statusCode()).withFailMessage(registered.body()).isEqualTo(202);
-        var verified = call("POST", "/auth/verify-email",
-                Map.of("token", mailToken(email, "Welcome to PowerBill GridIQ")), null, null);
+        var verified = call("POST", "/auth/verify-email", Map.of("token",
+                mailToken(email, "Welcome to PowerBill GridIQ"), "password", CUSTOMER_PASSWORD), null, null);
         assertThat(verified.statusCode()).withFailMessage(verified.body()).isEqualTo(204);
         return token(login(email, CUSTOMER_PASSWORD));
     }

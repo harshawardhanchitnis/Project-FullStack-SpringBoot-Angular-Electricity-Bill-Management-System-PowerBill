@@ -312,17 +312,25 @@ export class CustomerDashboard {
       const labels = ['To date'];
       // The shaded band stacks "low" with the band width; keep the absolute high values for the tooltip.
       const low = [base], mid = [base], width = [0], high = [base];
-      // Days combine as independent errors, like the projected band: each side grows with the root of the summed
-      // squared daily half-widths, so the last point matches the forecast's P10 and P90 totals.
-      let m = base, lowSquares = 0, highSquares = 0;
-      for (const day of forecast.trajectory) {
-        m += day.p50;
+      // The band widens day by day with the root of the summed squared daily half-widths, then is scaled so the last
+      // point lands on the projected P10 and P90, which the forecaster calibrates against its own past errors.
+      let lowSquares = 0, highSquares = 0;
+      const spread = forecast.trajectory.map((day) => {
         lowSquares += Math.max(day.p50 - day.p10, 0) ** 2;
         highSquares += Math.max(day.p90 - day.p50, 0) ** 2;
-        const l = Math.max(m - Math.sqrt(lowSquares), base), h = m + Math.sqrt(highSquares);
+        return { low: Math.sqrt(lowSquares), high: Math.sqrt(highSquares) };
+      });
+      const end = spread.at(-1);
+      const total = forecast.trajectory.reduce((sum, day) => sum + day.p50, base);
+      const lowScale = end?.low ? Math.max(total - forecast.projectedKwh.p10, 0) / end.low : 0;
+      const highScale = end?.high ? Math.max(forecast.projectedKwh.p90 - total, 0) / end.high : 0;
+      let m = base;
+      forecast.trajectory.forEach((day, index) => {
+        m += day.p50;
+        const l = Math.max(m - spread[index].low * lowScale, base), h = m + spread[index].high * highScale;
         labels.push(day.day.slice(8));
         low.push(+l.toFixed(1)); mid.push(+m.toFixed(1)); width.push(+(h - l).toFixed(1)); high.push(+h.toFixed(1));
-      }
+      });
       const dates = ['To date', ...forecast.trajectory.map((day) => day.day)];
       return {
         grid: { left: 44, right: 12, top: 16, bottom: 28 },

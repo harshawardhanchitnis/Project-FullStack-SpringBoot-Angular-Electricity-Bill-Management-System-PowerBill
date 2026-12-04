@@ -1,8 +1,8 @@
 import { expect, test } from '@playwright/test';
-import { expectNoHorizontalScroll, signIn, watchConsole } from './support';
+import { exerciseCharts, expectNoHorizontalScroll, signIn, watchConsole } from './support';
 
 test('a support agent triages a ticket with the AI assistant and replies', async ({ page }) => {
-  const errors = watchConsole(page);
+  const errors = await watchConsole(page);
   await signIn(page, 'support', /\/ops\/dashboard$/);
   await expect(page.getByText('Collected · last 12 months')).toBeVisible();
   await page.getByRole('link', { name: 'Support desk & outages' }).click();
@@ -44,10 +44,11 @@ test('a field engineer works the anomaly queue', async ({ page }) => {
 
 for (const width of [375, 768, 1440]) {
   test(`operations pages fit a ${width}px viewport with a clean console`, async ({ page }) => {
-    const errors = watchConsole(page);
+    const errors = await watchConsole(page);
     await page.setViewportSize({ width, height: 900 });
     await signIn(page, 'admin', /\/ops\/dashboard$/);
     await expect(page.getByRole('heading', { name: /Regional performance/ })).toBeVisible();
+    await exerciseCharts(page);
     await expectNoHorizontalScroll(page);
     for (const path of ['/ops/consumers', '/ops/billing', '/ops/tariffs', '/ops/anomalies', '/ops/support', '/ops/audit', '/ops/users']) {
       await page.goto(path);
