@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { watchConsole } from './support';
 
 test('serves the SPA with strict security headers and a clean console', async ({ page }) => {
-  const errors = watchConsole(page);
+  const errors = await watchConsole(page);
   const response = await page.goto('/auth/login');
   const headers = response!.headers();
   expect(headers['content-security-policy']).toContain("default-src 'self'");

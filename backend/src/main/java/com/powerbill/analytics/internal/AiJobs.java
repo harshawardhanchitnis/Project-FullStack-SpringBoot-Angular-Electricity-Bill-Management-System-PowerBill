@@ -20,7 +20,7 @@ class AiJobs {
     }
 
     @Scheduled(cron = "${gridiq.ml.scan-cron:0 0 */6 * * *}", zone = "Asia/Kolkata")
-    @SchedulerLock(name = "ml-anomaly-scan", lockAtMostFor = "PT1H")
+    @SchedulerLock(name = "ml-anomaly-scan", lockAtMostFor = "PT1H", lockAtLeastFor = "PT5M")
     void scan() {
         try {
             int found = ai.scanAnomalies("gridiq-anomaly-scan");
@@ -31,7 +31,7 @@ class AiJobs {
     }
 
     @Scheduled(cron = "${gridiq.ml.budget-cron:0 30 7 * * *}", zone = "Asia/Kolkata")
-    @SchedulerLock(name = "ml-budget-watch", lockAtMostFor = "PT30M")
+    @SchedulerLock(name = "ml-budget-watch", lockAtMostFor = "PT30M", lockAtLeastFor = "PT5M")
     void alerts() {
         try {
             int alerts = ai.budgetAlerts("gridiq-budget-watch");

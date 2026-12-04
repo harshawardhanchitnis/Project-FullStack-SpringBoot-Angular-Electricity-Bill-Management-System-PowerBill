@@ -29,7 +29,7 @@ class BillingJobs {
     }
 
     @Scheduled(cron = "${gridiq.billing.overdue-cron:0 10 0 * * *}", zone = "Asia/Kolkata")
-    @SchedulerLock(name = "billing-mark-overdue", lockAtMostFor = "PT10M")
+    @SchedulerLock(name = "billing-mark-overdue", lockAtMostFor = "PT10M", lockAtLeastFor = "PT5M")
     void markOverdue() {
         int changed = billing.markOverdue();
         if (changed > 0) {
@@ -38,7 +38,7 @@ class BillingJobs {
     }
 
     @Scheduled(cron = "${gridiq.billing.cycle-cron:0 0 2 1 * *}", zone = "Asia/Kolkata")
-    @SchedulerLock(name = "billing-monthly-cycle", lockAtMostFor = "PT2H")
+    @SchedulerLock(name = "billing-monthly-cycle", lockAtMostFor = "PT2H", lockAtLeastFor = "PT5M")
     void monthlyCycle() {
         YearMonth month = YearMonth.now(BillingService.INDIA).minusMonths(1);
         UUID key = UUID.nameUUIDFromBytes(("gridiq-auto-billing:" + month).getBytes(StandardCharsets.UTF_8));

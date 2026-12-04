@@ -65,6 +65,7 @@ interface DashboardView {
   absPct(value: number): string;
   plural(count: number, noun: string): string;
   copilotHint(): void;
+  forecastChart(): (colors: ChartPalette) => { series?: { name: string; data: number[] }[] };
 }
 
 describe('CustomerDashboard', () => {
@@ -106,6 +107,23 @@ describe('CustomerDashboard', () => {
     await settle();
     return fixture.nativeElement;
   }
+
+  it('ends the projection fan on the projected P10 and P90 band', async () => {
+    const days = ['2026-11-21', '2026-11-22', '2026-11-23', '2026-11-24'];
+    const trajectory = days.map((day) => ({ day, p10: 15, p50: 17.5, p90: 21 }));
+    // 180 so far plus 70 expected; the forecaster's calibrated band is 230 to 280, wider than any daily rule gives.
+    await render(overview(), { ...forecast(1200, 250, 280), trajectory });
+    const series = view.forecastChart()({} as ChartPalette).series ?? [];
+    const low = series.find((item) => item.name === 'Low')!.data;
+    const range = series.find((item) => item.name === 'Range')!.data;
+    const projected = series.find((item) => item.name === 'Projected')!.data;
+    expect(low[0]).toBe(180);
+    expect(projected.at(-1)).toBe(250);
+    expect(low.at(-1)).toBe(230);
+    expect(low.at(-1)! + range.at(-1)!).toBe(280);
+    // The fan widens steadily rather than jumping at the end.
+    expect(range.every((width, index) => index === 0 || width >= range[index - 1])).toBe(true);
+  });
 
   it('summarises dues, usage change and the distance to the next slab', async () => {
     const page = await render(overview());

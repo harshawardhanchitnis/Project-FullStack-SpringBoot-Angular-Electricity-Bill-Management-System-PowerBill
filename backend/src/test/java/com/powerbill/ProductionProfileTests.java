@@ -16,7 +16,8 @@ import org.springframework.test.context.DynamicPropertySource;
 
 /**
  * Boots the Core API with only the production profile, the way a deployment runs it, and checks the settings that
- * differ from development: forwarded client addresses, no payment sandbox, and no metrics on the API port.
+ * differ from development: X-Forwarded-For only from the trusted proxy, no payment sandbox, and no metrics on the
+ * API port.
  */
 @ActiveProfiles(profiles = "prod", inheritProfiles = false)
 class ProductionProfileTests extends IntegrationTestSupport {
@@ -25,18 +26,22 @@ class ProductionProfileTests extends IntegrationTestSupport {
     static void production(DynamicPropertyRegistry config) {
         // Production refuses to start without a real webhook secret; development generates one.
         config.add("gridiq.payments.webhook-secret", () -> UUID.randomUUID() + "-" + UUID.randomUUID());
+        // As in docker-compose.yml: only the Nginx container may forward client addresses, so this test client,
+        // which connects over loopback, is an untrusted direct caller.
+        config.add("TRUSTED_PROXIES", () -> "10\\.213\\.80\\.2");
     }
 
     @Test
-    void ratesLimitEachForwardedClientSeparately() throws Exception {
-        String suffix = UUID.randomUUID().toString().substring(0, 8);
-        for (int attempt = 0; attempt < 3; attempt++) {
-            var accepted = register("rate-" + suffix + "-" + attempt + "@example.test", "203.0.113.10");
-            assertThat(accepted.statusCode()).withFailMessage(accepted.body()).isEqualTo(202);
+    void ignoresForwardedForFromAnUntrustedPeer() throws Exception {
+        String email = "spoof-" + UUID.randomUUID().toString().substring(0, 8) + "@example.test";
+        var attempt = Map.of("email", email, "password", "not-the-password-123");
+        // A caller that reaches the API port directly cannot reset the limiter by sending a new address each time.
+        for (int i = 1; i <= 5; i++) {
+            var rejected = call("POST", "/auth/login", attempt, null, null, Map.of("X-Forwarded-For", "203.0.113." + i));
+            assertThat(rejected.statusCode()).withFailMessage(rejected.body()).isEqualTo(401);
         }
-        // The fourth sign-up from the same client is refused, but a different client behind the same proxy is not.
-        assertThat(register("rate-" + suffix + "-3@example.test", "203.0.113.10").statusCode()).isEqualTo(429);
-        assertThat(register("rate-" + suffix + "-4@example.test", "203.0.113.11").statusCode()).isEqualTo(202);
+        var limited = call("POST", "/auth/login", attempt, null, null, Map.of("X-Forwarded-For", "203.0.113.99"));
+        assertThat(limited.statusCode()).withFailMessage(limited.body()).isEqualTo(429);
     }
 
     @Test
@@ -44,8 +49,8 @@ class ProductionProfileTests extends IntegrationTestSupport {
         String email = "prod-" + UUID.randomUUID().toString().substring(0, 8) + "@example.test";
         var registered = register(email, "203.0.113.20");
         assertThat(registered.statusCode()).withFailMessage(registered.body()).isEqualTo(202);
-        var verified = call("POST", "/auth/verify-email",
-                Map.of("token", mailToken(email, "Welcome to PowerBill GridIQ")), null, null);
+        var verified = call("POST", "/auth/verify-email", Map.of("token",
+                mailToken(email, "Welcome to PowerBill GridIQ"), "password", CUSTOMER_PASSWORD), null, null);
         assertThat(verified.statusCode()).withFailMessage(verified.body()).isEqualTo(204);
         String customer = token(login(email, CUSTOMER_PASSWORD));
 

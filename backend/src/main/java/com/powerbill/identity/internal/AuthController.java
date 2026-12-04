@@ -86,7 +86,7 @@ class AuthController {
 
     @PostMapping("/verify-email")
     ResponseEntity<Void> verify(@Valid @RequestBody Verify body, HttpServletRequest request) {
-        identity.verifyEmail(body.token(), RequestContext.from(request));
+        identity.verifyEmail(body.token(), body.password(), RequestContext.from(request));
         return ResponseEntity.noContent().build();
     }
 
@@ -141,7 +141,8 @@ class AuthController {
     record Login(@NotBlank @Email @Size(max = 254) String email,
             @NotBlank @Size(max = 128) String password) {}
     record EmailRequest(@NotBlank @Email @Size(max = 254) String email) {}
-    record Verify(@NotBlank @Pattern(regexp = "[A-Za-z0-9_-]{43}") String token) {}
+    record Verify(@NotBlank @Pattern(regexp = "[A-Za-z0-9_-]{43}") String token,
+            @NotBlank @Size(max = 128) String password) {}
     record Reset(@NotBlank @Pattern(regexp = "[A-Za-z0-9_-]{43}") String token,
             @NotBlank @Size(min = 12, max = 128) String password) {}
     record PasswordChange(@NotBlank @Size(max = 128) String currentPassword,

@@ -21,7 +21,6 @@ vulnerabilities:
     expired_at: 2027-01-31
   - id: CVE-2026-123634
     statement: >-
-      Resolver use-after-free. It needs proxy_pass with variables together with an SSI or mirror subrequest that
-      resolves the same name. GridIQ's resolver only re-resolves the fixed upstream groups (server ... resolve), its
-      proxy_pass targets those named upstreams without variables, and it uses no SSI or mirror (F5 K000163925).
+      Use-after-free in nginx's runtime DNS resolver. GridIQ's nginx configures no resolver directive, so that code
+      never runs: the Core API has a fixed address on the edge network and its name resolves once at start-up.
     expired_at: 2027-01-31
