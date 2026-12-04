@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { signIn, watchConsole } from './support';
 
 test('signing out and in as another customer shows only the new account', async ({ page }) => {
-  const errors = watchConsole(page);
+  const errors = await watchConsole(page);
   await signIn(page, 'customer03', /\/app\/dashboard$/);
   const subtitle = page.locator('h1 + p');
   await expect(subtitle).toContainText(/M-/);
@@ -37,7 +37,7 @@ test('the command palette opens with Ctrl+K and jumps to a page', async ({ page 
 });
 
 test('a field engineer inspects a meter in the VEE tools', async ({ page }) => {
-  const errors = watchConsole(page);
+  const errors = await watchConsole(page);
   await signIn(page, 'field', /\/ops\/dashboard$/);
   await page.getByRole('link', { name: 'VEE & anomalies' }).click();
   await page.getByRole('tab', { name: 'VEE & telemetry' }).click();

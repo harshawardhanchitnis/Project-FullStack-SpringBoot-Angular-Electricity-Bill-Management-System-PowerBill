@@ -28,6 +28,50 @@ def test_forecast_tracks_a_seasonal_benchmark_within_15_percent_mape():
     assert all(b.p10 <= b.p50 <= b.p90 for b in result.bands)
 
 
+def _persistent(days: int, seed: int, phi: float, sigma: float):
+    """Seasonal consumption whose daily noise is AR(1): warm or cold spells carry over from day to day."""
+    rng = np.random.default_rng(seed)
+    start = date(2024, 10, 1)
+    noise, points = 0.0, []
+    for index in range(days):
+        day = start + timedelta(days=index)
+        noise = phi * noise + rng.normal(0, sigma)
+        weekly = 3.0 if day.weekday() >= 5 else 0.0
+        points.append((day, 22 + 4 * np.sin(2 * np.pi * index / 365) + weekly + noise))
+    return points
+
+
+def test_the_cycle_band_is_not_too_narrow_for_persistent_errors():
+    # Daily errors that persist (phi = 0.6) are what break both simple rules: on this series the old band, days
+    # combined as independent, covered 26% and summed daily quantiles 91%. The backtest-calibrated band is
+    # checked against the true 20-day totals from 35 origins, four days apart, that the model has not seen.
+    series = _persistent(560, seed=12, phi=0.6, sigma=1.2)
+    horizon, hits, widths, origins = 20, 0, [], range(400, 540, 4)
+    for origin in origins:
+        as_of = series[origin][0]
+        result = forecaster.forecast(series[:origin], as_of, as_of + timedelta(days=horizon))
+        actual = sum(value for _, value in series[origin : origin + horizon])
+        hits += result.total_p10 <= actual <= result.total_p90
+        widths.append((result.total_p90 - result.total_p10) / result.total_p50)
+        assert result.band_origins == forecaster.BACKTEST_ORIGINS
+        # The median is the plain sum of the daily medians; only the band is calibrated.
+        assert result.total_p50 == round(sum(band.p50 for band in result.bands), 2)
+        assert result.total_p10 <= result.total_p50 <= result.total_p90
+    coverage = hits / len(origins)
+    assert coverage >= 0.75, coverage
+    # Wide enough must not mean uselessly wide.
+    assert np.mean(widths) < 0.25, np.mean(widths)
+
+
+def test_short_histories_add_the_daily_quantiles_for_the_cycle_band():
+    history = _series(30)
+    as_of = history[-1][0] + timedelta(days=1)
+    result = forecaster.forecast(history, as_of, as_of + timedelta(days=10))
+    assert result.band_origins == 0
+    assert result.total_p10 == round(sum(band.p10 for band in result.bands), 2)
+    assert result.total_p90 == round(sum(band.p90 for band in result.bands), 2)
+
+
 def test_short_histories_fall_back_to_holt_winters():
     history = _series(21)
     as_of = history[-1][0] + timedelta(days=1)
@@ -46,6 +90,7 @@ def test_the_forecast_endpoint_returns_ordered_bands(client):
     body = response.json()
     assert body["horizonDays"] == 12
     assert body["predictedKwhP10"] <= body["predictedKwhP50"] <= body["predictedKwhP90"]
+    assert isinstance(body["bandBacktestOrigins"], int)
 
 
 def test_the_forecast_rejects_invalid_horizons(client):
