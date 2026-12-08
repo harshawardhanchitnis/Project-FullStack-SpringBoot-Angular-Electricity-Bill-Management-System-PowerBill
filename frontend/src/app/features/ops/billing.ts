@@ -5,12 +5,12 @@ import { Router } from '@angular/router';
 import { LucideDownload, LucidePlay, LucideX } from '@lucide/angular';
 import { firstValueFrom } from 'rxjs';
 import { AuthStore } from '../../core/auth';
-import { BillDetail, BillSummary, ConsumerDetails, Page, Payment } from '../../core/models';
+import { BillDetail, BillSummary, ConsumerDetails, CursorPage, Page, Payment } from '../../core/models';
 import { Toasts, problemMessage } from '../../core/ui-state';
 import { exportCsv } from '../../shared/csv';
 import { download, idempotencyKey } from '../../shared/download';
 import { FORMAT_PIPES } from '../../shared/format';
-import { Dialog, EmptyState, ErrorBanner, KpiCard, Pager, StatusBadge } from '../../shared/ui';
+import { CursorPager, Dialog, EmptyState, ErrorBanner, KpiCard, Pager, StatusBadge } from '../../shared/ui';
 
 interface Run {
   id: string;
@@ -35,7 +35,7 @@ interface RunResult {
 type Tab = 'bills' | 'runs' | 'payments';
 
 @Component({
-  imports: [FormsModule, Dialog, EmptyState, ErrorBanner, KpiCard, Pager, StatusBadge, ...FORMAT_PIPES, LucideDownload, LucidePlay,
+  imports: [FormsModule, CursorPager, Dialog, EmptyState, ErrorBanner, KpiCard, Pager, StatusBadge, ...FORMAT_PIPES, LucideDownload, LucidePlay,
     LucideX],
   template: `
     <div class="flex flex-wrap items-end justify-between gap-3">
@@ -95,7 +95,8 @@ type Tab = 'bills' | 'runs' | 'payments';
             </tbody>
           </table>
         </div>
-        <app-pager [page]="page()" [size]="20" [total]="bills()?.totalElements ?? 0" (pageChange)="page.set($event); reload()" />
+        <app-cursor-pager [page]="page()" [size]="20" [count]="bills()?.content?.length ?? 0" [hasNext]="!!bills()?.next"
+                          (pageChange)="turnBillPage($event)" />
       }
       @case ('runs') {
         <section class="card-pad mt-5" aria-labelledby="run-heading">
@@ -209,7 +210,9 @@ export class BillingOps {
   protected readonly canWrite = computed(() => ['BILLING_OFFICER', 'SUPER_ADMIN'].includes(this.auth.role() ?? ''));
   protected readonly tab = signal<Tab>('bills');
   protected readonly page = signal(0);
-  protected readonly bills = signal<Page<BillSummary> | null>(null);
+  protected readonly bills = signal<CursorPage<BillSummary> | null>(null);
+  /** The cursor that loads each bill page already reached; page 0 needs none. */
+  private readonly billCursors: (string | null)[] = [null];
   protected readonly payments = signal<Page<Payment> | null>(null);
   protected readonly runs = signal<Run[]>([]);
   protected readonly result = signal<RunResult | null>(null);
@@ -284,6 +287,12 @@ export class BillingOps {
     return String(value).padStart(2, '0');
   }
 
+  protected turnBillPage(page: number): void {
+    if (page > this.page()) this.billCursors[page] = this.bills()?.next ?? null;
+    this.page.set(page);
+    void this.reload();
+  }
+
   protected setTab(tab: Tab): void {
     this.tab.set(tab);
     this.page.set(0);
@@ -298,7 +307,9 @@ export class BillingOps {
       } else if (this.tab() === 'payments') {
         this.payments.set(await firstValueFrom(this.http.get<Page<Payment>>(`/api/v1/ops/payments?size=25&page=${this.page()}`)));
       } else {
-        const params = new URLSearchParams({ page: String(this.page()), size: '20', q: this.query.trim() });
+        const params = new URLSearchParams({ size: '20', q: this.query.trim() });
+        const cursor = this.page() > 0 ? this.billCursors[this.page()] : null;
+        if (cursor) params.set('cursor', cursor);
         if (this.status) params.set('status', this.status);
         if (this.accountId()) params.set('accountId', this.accountId()!);
         if (this.periodFilter) {
@@ -306,7 +317,7 @@ export class BillingOps {
           params.set('year', String(+year));
           params.set('month', String(+month));
         }
-        this.bills.set(await firstValueFrom(this.http.get<Page<BillSummary>>(`/api/v1/ops/bills?${params}`)));
+        this.bills.set(await firstValueFrom(this.http.get<CursorPage<BillSummary>>(`/api/v1/ops/bills?${params}`)));
       }
     } catch (error) {
       this.error.set(problemMessage(error, 'Billing data could not be loaded.'));

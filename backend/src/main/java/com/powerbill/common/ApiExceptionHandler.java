@@ -71,8 +71,9 @@ class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     ProblemDetail handleUnexpectedException(Exception error, HttpServletRequest request) {
         // The response stays generic; the log keeps the full stack trace, keyed by correlation ID, with messages
         // redacted because database errors can echo row values such as email addresses.
-        LOG.error("Unhandled request error on {} {} (correlationId={})", request.getMethod(), request.getRequestURI(),
-                request.getAttribute(CorrelationIdFilter.ATTRIBUTE), redacted(error, 0));
+        LOG.error("Unhandled request error on {} {} (correlationId={})", forLog(request.getMethod()),
+                forLog(request.getRequestURI()), request.getAttribute(CorrelationIdFilter.ATTRIBUTE),
+                redacted(error, 0));
         return problem(request, HttpStatus.INTERNAL_SERVER_ERROR, "The server could not complete the request.");
     }
 
@@ -82,10 +83,19 @@ class ApiExceptionHandler extends ResponseEntityExceptionHandler {
                 .replaceAll("[\\w.+-]+@[\\w-]+(\\.[\\w-]+)+", "[email]")
                 .replaceAll("=\\([^)]*\\)", "=([redacted])")
                 .replaceAll("\\d{6,}", "[number]");
+        message = forLog(message);
         Throwable cause = error.getCause() == null || depth >= 5 ? null : redacted(error.getCause(), depth + 1);
         var copy = new RedactedException(error.getClass().getName() + (message == null ? "" : ": " + message), cause);
         copy.setStackTrace(error.getStackTrace());
         return copy;
+    }
+
+    /**
+     * Replaces every character that is not a letter, mark, digit, punctuation, symbol or space, so a value taken
+     * from the request cannot forge a log line with a line break or another control character.
+     */
+    static String forLog(String value) {
+        return value == null ? null : value.replaceAll("[^\\p{L}\\p{M}\\p{N}\\p{P}\\p{S}\\p{Zs}]", "_");
     }
 
     private static final class RedactedException extends RuntimeException {

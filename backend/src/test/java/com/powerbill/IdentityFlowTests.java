@@ -135,12 +135,24 @@ class IdentityFlowTests extends IntegrationTestSupport {
         assertThat(call("GET", "/ops/consumers", null, field, null).statusCode()).isEqualTo(403);
         assertThat(call("GET", "/ops/audit", null, support, null).statusCode()).isEqualTo(403);
 
-        var account = page.path("content").get(0);
+        // Suspend an account made for this test. Suspending a shared demo account broke whichever later test
+        // used it, depending on the run order.
+        String customer = registerVerified("suspension-check@example.test", "9876500001");
+        var account = json(call("GET", "/consumers/me", null, customer, null)).path("account");
+        assertThat(account.path("status").asText()).isEqualTo("ACTIVE");
         String path = "/ops/consumers/" + account.path("id").asText();
         var changed = call("PATCH", path + "/status",
                 Map.of("status", "SUSPENDED", "version", account.path("version").asLong()), support, null);
         assertThat(changed.statusCode()).withFailMessage(changed.body()).isEqualTo(200);
         assertThat(json(changed).path("status").asText()).isEqualTo("SUSPENDED");
+        // A suspended account cannot turn auto-pay on, but can still turn it off.
+        long version = json(changed).path("version").asLong();
+        var refused = call("PATCH", "/consumers/me/auto-pay", Map.of("enabled", true, "version", version), customer,
+                null);
+        assertThat(refused.statusCode()).withFailMessage(refused.body()).isEqualTo(409);
+        assertThat(refused.body()).contains("only be turned on while the account is active");
+        var off = call("PATCH", "/consumers/me/auto-pay", Map.of("enabled", false, "version", version), customer, null);
+        assertThat(off.statusCode()).withFailMessage(off.body()).isEqualTo(200);
         for (int i = 0; i < 25; i++) {
             var audit = call("GET", "/ops/audit?size=100", null, admin, null);
             assertThat(audit.statusCode()).isEqualTo(200);

@@ -47,6 +47,10 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 3
+    ignore:
+      # Redis 7.4 and later are no longer BSD-licensed. Stay on 7.2 until moving to Valkey or Redis 8 is decided.
+      - dependency-name: redis
+        versions: [">= 7.3"]
     groups:
       compose-images:
         update-types: [minor, patch]

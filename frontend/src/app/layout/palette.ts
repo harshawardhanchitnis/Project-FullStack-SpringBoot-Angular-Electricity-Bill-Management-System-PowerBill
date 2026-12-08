@@ -4,7 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { LucideSearch } from '@lucide/angular';
 import { firstValueFrom } from 'rxjs';
-import { Account, BillSummary, Complaint, Page } from '../core/models';
+import { Account, BillSummary, Complaint, CursorPage, Page } from '../core/models';
 import { Dialog } from '../shared/ui';
 import { CopilotState } from './copilot';
 
@@ -26,7 +26,7 @@ const COPILOT_QUESTIONS = [
 
 /**
  * Ctrl/Cmd+K command palette: jump to any page the user may open, or search records. Staff search consumers, bills
- * and tickets; customers search their bills and tickets or ask the Energy Copilot. Arrow keys move, Enter opens.
+ * and tickets; customers search their bills and tickets or ask the Energy Explainer. Arrow keys move, Enter opens.
  */
 @Component({
   selector: 'app-palette',
@@ -87,7 +87,7 @@ export class CommandPalette {
       .map((route): Command => ({ group: 'Pages', label: route.label, run: () => this.go(route.path) }));
     const questions = this.portal() === 'customer'
       ? COPILOT_QUESTIONS.filter((question) => !term || question.toLowerCase().includes(term))
-        .map((question): Command => ({ group: 'Ask Copilot', label: question, run: () => this.copilot.ask(question) }))
+        .map((question): Command => ({ group: 'Ask the Energy Explainer', label: question, run: () => this.copilot.ask(question) }))
       : [];
     return [...pages, ...this.records(), ...questions].slice(0, 30);
   });
@@ -163,7 +163,7 @@ export class CommandPalette {
     if (this.portal() === 'ops') {
       const [consumers, bills, tickets] = await Promise.all([
         settle(firstValueFrom(this.http.get<Page<Account>>(`/api/v1/ops/consumers?q=${q}&size=5`))),
-        settle(firstValueFrom(this.http.get<Page<BillSummary>>(`/api/v1/ops/bills?q=${q}&size=5`))),
+        settle(firstValueFrom(this.http.get<CursorPage<BillSummary>>(`/api/v1/ops/bills?q=${q}&size=5`))),
         settle(firstValueFrom(this.http.get<Page<Complaint>>(`/api/v1/ops/complaints?q=${q}&size=5`))),
       ]);
       for (const account of consumers?.content ?? []) {

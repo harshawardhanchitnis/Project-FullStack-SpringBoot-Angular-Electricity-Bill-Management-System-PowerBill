@@ -32,7 +32,8 @@ class MlClient {
         var http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
         var factory = new JdkClientHttpRequestFactory(http);
         factory.setReadTimeout(timeout);
-        // Forecasts and anomaly scans fail fast to the run-rate fallback; the copilot may wait for a local LLM.
+        // Forecasts and anomaly scans fail fast to the run-rate fallback; the Energy Explainer may wait for a local
+        // LLM to rephrase its answer.
         var fastFactory = new JdkClientHttpRequestFactory(http);
         fastFactory.setReadTimeout(Duration.ofSeconds(8));
         this.client = RestClient.builder().baseUrl(url).requestFactory(factory)

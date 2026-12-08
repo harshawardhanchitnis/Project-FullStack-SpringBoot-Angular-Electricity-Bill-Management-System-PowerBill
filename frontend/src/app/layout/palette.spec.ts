@@ -77,10 +77,10 @@ describe('CommandPalette', () => {
     TestBed.tick();
   }
 
-  it('lists every page and, for customers, the Copilot questions', async () => {
+  it('lists every page and, for customers, the Energy Explainer questions', async () => {
     await open();
     expect(labels()).toEqual([...ROUTES.map((route) => route.label), ...QUESTIONS]);
-    expect(groups()).toEqual(['Pages', 'Ask Copilot']);
+    expect(groups()).toEqual(['Pages', 'Ask the Energy Explainer']);
     expect(selected()).toBe(0);
     expect(input().getAttribute('aria-activedescendant')).toBe('palette-option-0');
     expect(input().placeholder).toBe('Pages, bills, tickets, questions…');
@@ -189,7 +189,7 @@ describe('CommandPalette', () => {
     expect(emitted).toEqual([false]);
   });
 
-  it('hands a chosen question to the Copilot', async () => {
+  it('hands a chosen question to the Energy Explainer', async () => {
     await open();
     options()[ROUTES.length + 1].click();
     const copilot = TestBed.inject(CopilotState);
