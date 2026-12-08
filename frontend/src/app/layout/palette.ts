@@ -4,7 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { LucideSearch } from '@lucide/angular';
 import { firstValueFrom } from 'rxjs';
-import { Account, BillSummary, Complaint, Page } from '../core/models';
+import { Account, BillSummary, Complaint, CursorPage, Page } from '../core/models';
 import { Dialog } from '../shared/ui';
 import { CopilotState } from './copilot';
 
@@ -163,7 +163,7 @@ export class CommandPalette {
     if (this.portal() === 'ops') {
       const [consumers, bills, tickets] = await Promise.all([
         settle(firstValueFrom(this.http.get<Page<Account>>(`/api/v1/ops/consumers?q=${q}&size=5`))),
-        settle(firstValueFrom(this.http.get<Page<BillSummary>>(`/api/v1/ops/bills?q=${q}&size=5`))),
+        settle(firstValueFrom(this.http.get<CursorPage<BillSummary>>(`/api/v1/ops/bills?q=${q}&size=5`))),
         settle(firstValueFrom(this.http.get<Page<Complaint>>(`/api/v1/ops/complaints?q=${q}&size=5`))),
       ]);
       for (const account of consumers?.content ?? []) {
