@@ -3,7 +3,7 @@ import { exerciseCharts, expectNoHorizontalScroll, mailToken, signIn, signInAs, 
 
 test.describe.configure({ mode: 'serial' });
 
-test('a customer reviews usage, pays a bill atomically and asks the Copilot', async ({ page }) => {
+test('a customer reviews usage, pays a bill atomically and asks the Energy Explainer', async ({ page }) => {
   const errors = await watchConsole(page);
   await signIn(page, 'customer07', /\/app\/dashboard$/);
   await expect(page.getByText('Projected bill this month')).toBeVisible();
@@ -36,8 +36,8 @@ test('a customer reviews usage, pays a bill atomically and asks the Copilot', as
   await page.getByRole('tab', { name: 'Payments' }).click();
   await expect(page.getByRole('cell', { name: /^PAY-/ }).first()).toBeVisible();
 
-  await page.getByRole('button', { name: 'Copilot' }).click();
-  const copilot = page.getByRole('dialog', { name: 'Energy Copilot' });
+  await page.getByRole('button', { name: 'Explainer', exact: true }).click();
+  const copilot = page.getByRole('dialog', { name: 'Energy Explainer' });
   await copilot.getByLabel('Your question').fill('What will this month cost?');
   await copilot.getByRole('button', { name: 'Send' }).click();
   await expect(copilot.getByText(/projected bill is/i)).toBeVisible({ timeout: 45_000 });

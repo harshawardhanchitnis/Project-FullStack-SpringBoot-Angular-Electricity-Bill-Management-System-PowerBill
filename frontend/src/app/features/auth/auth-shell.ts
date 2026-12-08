@@ -34,7 +34,7 @@ import { LucideActivity, LucideReceipt, LucideSparkles, LucideZap } from '@lucid
             <li class="flex gap-3"><svg lucideReceipt [size]="20" class="shrink-0 text-[#4ade9f]"></svg>
               Immutable itemized invoices and atomic multi-bill payments</li>
             <li class="flex gap-3"><svg lucideSparkles [size]="20" class="shrink-0 text-[#fbbf4d]"></svg>
-              Bill-shock forecasts and a Copilot grounded in your own ledger</li>
+              Bill-shock forecasts and an Energy Explainer that answers from your own ledger</li>
           </ul>
         </div>
         <p class="text-xs text-[#8597b3]">Demonstration tariffs are illustrative and not issued by any regulator.</p>

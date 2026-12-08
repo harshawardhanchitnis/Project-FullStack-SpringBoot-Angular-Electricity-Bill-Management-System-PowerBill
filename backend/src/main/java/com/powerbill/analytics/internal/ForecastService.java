@@ -45,7 +45,10 @@ class ForecastService {
         this.cache = cache;
     }
 
-    /** Forecasts are cached per meter and day for 20 minutes; dashboards, the copilot and alerts share them. */
+    /**
+     * Forecasts are cached per meter and day for 20 minutes; dashboards, the Energy Explainer and alerts share them.
+     * Below this cache the ML service keeps fitted models per meter history, so a miss here usually avoids a refit.
+     */
     Forecast forecast(ServicePoint point, LocalDate today, String correlationId) {
         String key = "forecast:" + point.meterId() + ":" + today;
         var cached = cache.read(key, Forecast.class);
