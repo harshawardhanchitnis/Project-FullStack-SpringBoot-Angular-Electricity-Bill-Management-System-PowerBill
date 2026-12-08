@@ -5,7 +5,7 @@ import { RouterLink } from '@angular/router';
 import { LucideDownload, LucidePlus, LucideSearch } from '@lucide/angular';
 import { firstValueFrom } from 'rxjs';
 import { AuthStore } from '../../core/auth';
-import { Account, BillSummary, Complaint, ConsumerDetails, LedgerLine, Page } from '../../core/models';
+import { Account, BillSummary, Complaint, ConsumerDetails, CursorPage, LedgerLine, Page } from '../../core/models';
 import { Toasts, problemMessage } from '../../core/ui-state';
 import { FORMAT_PIPES } from '../../shared/format';
 import { STATES } from '../auth/register';
@@ -286,7 +286,7 @@ export class Consumers {
       this.detail.set(details);
       this.ledger.set(ledger);
       this.complaints.set(complaints);
-      const bills = await firstValueFrom(this.http.get<Page<BillSummary>>(`/api/v1/ops/bills?accountId=${id}&size=6`)).catch(() => null);
+      const bills = await firstValueFrom(this.http.get<CursorPage<BillSummary>>(`/api/v1/ops/bills?accountId=${id}&size=6`)).catch(() => null);
       this.bills.set(bills?.content ?? []);
     } catch (error) {
       this.toasts.error(error);

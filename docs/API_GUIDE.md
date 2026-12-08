@@ -6,7 +6,9 @@ correlation ID. With the development profile, Swagger UI is available inside the
 `/swagger-ui.html` on the Core API; Nginx does not expose it.
 
 Send `Authorization: Bearer <accessToken>` on protected requests. Lists accept `page` and `size` (at most 100) and
-return `{content, page, size, totalElements}`.
+return `{content, page, size, totalElements}`, except the operations bill list, which pages with a cursor (see
+Billing). Meter readings are not paged: each request asks for a time window, at most 370 days for customers and seven
+days for staff.
 
 ## Identity
 
@@ -60,7 +62,8 @@ return `{content, page, size, totalElements}`.
 | --- | --- | --- |
 | `GET /bills?status&meterId&year` | Customer | `status` accepts a bill status, `OPEN` (anything unpaid) or `SETTLED` |
 | `GET /bills/summary`, `GET /bills/{id}`, `GET /bills/{id}/pdf` | Customer | Receivables, itemized detail with notes, and the PDF invoice |
-| `GET /ops/bills?accountId&status&year&month&q`, `GET /ops/bills/{id}`, `GET /ops/bills/{id}/pdf` | Billing, support, admin | Bill explorer |
+| `GET /ops/bills?accountId&status&year&month&q&size&cursor` | Billing, support, admin | Bill explorer, newest billing period first. Returns `{content, size, next}` with no total count; send `next` as `cursor` to get the following page, and `next` is null on the last page. A cursor only works with the filters it was made for: an edited cursor, or one sent with other filters, returns 400. **Deprecated:** sending `page` instead returns the old offset page `{content, page, size, totalElements}`; it will be removed in the next release |
+| `GET /ops/bills/{id}`, `GET /ops/bills/{id}/pdf` | Billing, support, admin | One bill, or its PDF |
 | `POST /ops/bills/generate` | Billing, admin | `{meterId, year, month}` for a completed month |
 | `POST /ops/bills/runs`, `GET /ops/bills/runs` | Billing, admin | `{year, month, dryRun}`. Real runs need an `Idempotency-Key` UUID header; repeating it returns the same run |
 | `POST /ops/bills/{id}/adjustments` | Billing, admin | `{noteType: CREDIT\|DEBIT, amount, reason}` |

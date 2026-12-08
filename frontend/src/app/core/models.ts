@@ -26,6 +26,13 @@ export interface Page<T> {
   totalElements: number;
 }
 
+/** A keyset page: no total, and `next` is the cursor for the following page, or null on the last one. */
+export interface CursorPage<T> {
+  content: T[];
+  size: number;
+  next: string | null;
+}
+
 export interface Account {
   id: string;
   userId: string;

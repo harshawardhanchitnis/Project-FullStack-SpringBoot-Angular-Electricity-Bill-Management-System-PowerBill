@@ -52,12 +52,15 @@ class BillingController {
     private final BillingStore store;
     private final AccountDirectory accounts;
     private final InvoicePdf invoices;
+    private final BillCursors cursors;
 
-    BillingController(BillingService billing, BillingStore store, AccountDirectory accounts, InvoicePdf invoices) {
+    BillingController(BillingService billing, BillingStore store, AccountDirectory accounts, InvoicePdf invoices,
+            BillCursors cursors) {
         this.billing = billing;
         this.store = store;
         this.accounts = accounts;
         this.invoices = invoices;
+        this.cursors = cursors;
     }
 
     // ----- Customer self-service -----
@@ -94,18 +97,46 @@ class BillingController {
 
     // ----- Operations -----
 
+    /**
+     * Bills for staff, newest billing period first, a page at a time. Pass the previous response's {@code next} as
+     * {@code cursor} to get the following page; {@code next} is null on the last page. Sending {@code page} instead
+     * selects the old offset paging with a total count, which is deprecated and kept for one release.
+     */
     @GetMapping("/ops/bills")
-    Page opsBills(@RequestParam(required = false) UUID accountId, @RequestParam(required = false) String status,
+    Object opsBills(@RequestParam(required = false) UUID accountId, @RequestParam(required = false) String status,
             @RequestParam(required = false) Integer year, @RequestParam(required = false) Integer month,
-            @RequestParam(defaultValue = "") String q,
-            @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size) {
+            @RequestParam(defaultValue = "") String q, @RequestParam(required = false) String cursor,
+            @RequestParam(required = false) Integer page, @RequestParam(defaultValue = "20") int size) {
         if (q.length() > 40) {
             throw bad("The search text is too long.");
         }
-        var rows = store.search(accountId, null, filter(status), year, month, q.strip().toLowerCase(Locale.ROOT),
-                checkPage(page, size), size);
-        // One lookup for the page's meters, so staff see which meter each bill belongs to.
-        return page(rows, accounts.meterSerials(rows.content().stream().map(BillRow::meterId).distinct().toList()));
+        String state = filter(status);
+        String query = q.strip().toLowerCase(Locale.ROOT);
+        if (page != null) {
+            if (cursor != null) {
+                throw bad("Send either page or cursor, not both.");
+            }
+            var rows = store.search(accountId, null, state, year, month, query, checkPage(page, size), size);
+            return page(rows, meterSerials(rows.content()));
+        }
+        checkPage(0, size);
+        String filters = accountId + "|" + state + "|" + year + "|" + month + "|" + query;
+        var after = cursor == null || cursor.isEmpty() ? null : cursors.decode(cursor, filters);
+        // One row more than asked shows whether another page follows, without counting the whole list.
+        var rows = store.after(accountId, state, year, month, query, after, size + 1);
+        var content = rows.size() > size ? rows.subList(0, size) : rows;
+        BillRow last = content.isEmpty() ? null : content.getLast();
+        String next = rows.size() > size ? cursors.encode(new BillCursors.Position(last.billingYear(),
+                last.billingMonth(), last.issuedAt().toInstant(), last.id()), filters) : null;
+        LocalDate today = LocalDate.now(BillingService.INDIA);
+        var serials = meterSerials(content);
+        return new CursorPage(content.stream().map(row -> summary(row, serials.get(row.meterId()), today)).toList(),
+                size, next);
+    }
+
+    /** One lookup for the page's meters, so staff see which meter each bill belongs to. */
+    private Map<UUID, String> meterSerials(List<BillRow> rows) {
+        return accounts.meterSerials(rows.stream().map(BillRow::meterId).distinct().toList());
     }
 
     @GetMapping("/ops/bills/{id}")
@@ -257,4 +288,7 @@ class BillingController {
             BigDecimal creditNoteTotal, BigDecimal debitNoteTotal, int intervalCount, List<BillingStore.Line> lineItems,
             List<BillingStore.Note> notes, String consumerNumber, String consumerName, String premiseLabel) {}
     record Page(List<Summary> content, int page, int size, long totalElements) {}
+
+    /** A keyset page: no total count, and {@code next} is the cursor for the following page or null. */
+    record CursorPage(List<Summary> content, int size, String next) {}
 }
