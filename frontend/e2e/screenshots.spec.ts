@@ -47,11 +47,11 @@ test('executive overview', async ({ page }) => {
   await page.screenshot({ path: `${OUT}/executive-overview.png`, fullPage: true });
 });
 
-test('copilot drawer', async ({ page }) => {
+test('energy explainer drawer', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'light' });
   await signIn(page, 'customer01', /\/app\/dashboard$/);
-  await page.getByRole('button', { name: 'Copilot', exact: true }).click();
-  const copilot = page.getByRole('dialog', { name: 'Energy Copilot' });
+  await page.getByRole('button', { name: 'Explainer', exact: true }).click();
+  const copilot = page.getByRole('dialog', { name: 'Energy Explainer' });
   await copilot.getByLabel('Your question').fill('Why is my bill higher this month?');
   await copilot.getByRole('button', { name: 'Send' }).click();
   await expect(copilot.getByText(/Answered by/)).toBeVisible({ timeout: 45_000 });

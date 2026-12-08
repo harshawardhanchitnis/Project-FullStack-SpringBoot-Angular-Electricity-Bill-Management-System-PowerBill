@@ -89,7 +89,7 @@ describe('date and number formatting', () => {
   });
 });
 
-describe('Copilot markdown', () => {
+describe('Energy Explainer markdown', () => {
   it('escapes HTML before applying the markdown subset', () => {
     const html = renderMarkdown('**Total** <img src=x onerror=alert(1)>\n- one\n- two\n> quote');
     expect(html).toContain('<strong>Total</strong> &lt;img src=x onerror=alert(1)&gt;');

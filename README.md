@@ -22,8 +22,8 @@ flowchart LR
 | Customer dashboard (light) | Customer dashboard (dark) |
 | --- | --- |
 | ![Customer dashboard with projected bill, slab progress and a comparison with similar homes](docs/screenshots/customer-dashboard-light.png) | ![The same dashboard in the dark theme](docs/screenshots/customer-dashboard-dark.png) |
-| **Energy and what-if simulator** | **Energy Copilot** |
-| ![Usage heatmap, period comparison and the load-shift and rooftop solar simulator](docs/screenshots/energy-simulator.png) | ![The Copilot drawer answering why a bill changed, citing the customer's own figures](docs/screenshots/copilot-drawer.png) |
+| **Energy and what-if simulator** | **Energy Explainer** |
+| ![Usage heatmap, period comparison and the load-shift and rooftop solar simulator](docs/screenshots/energy-simulator.png) | ![The Energy Explainer drawer answering why a bill changed, citing the customer's own figures](docs/screenshots/copilot-drawer.png) |
 
 ![Executive overview with revenue, receivables aging, anomalies, SLA compliance and regional performance](docs/screenshots/executive-overview.png)
 
@@ -39,7 +39,7 @@ from `frontend`.
 | Billing and payments | Immutable invoices enforced by a database trigger, idempotent batch billing runs with dry-run preview, credit and debit notes, accrued late fees, a double-entry ledger whose journals must balance at commit, atomic multi-bill checkout with `Idempotency-Key`, auto-pay, a payment gateway interface with an HMAC-SHA256 signed sandbox, and PDF invoices and receipts with QR codes |
 | Support and outages | Complaint state machine with SLA deadlines and breach sweeps, public replies and internal notes, CSAT, and outage incidents targeted by pincode |
 | Notifications | Spring Modulith events drive in-app notifications, live Server-Sent Events fanned out across instances through Redis pub/sub, and HTML email through Mailpit |
-| Intelligence | Quantile gradient-boosting and Holt-Winters cycle forecasts priced through the real tariff engine, with a likely range based on how far off past forecasts for the same meter were, explainable anomaly detection (rules plus Isolation Forest), and an Energy Copilot and agent triage assistant whose numbers always come from the ledger |
+| Intelligence | Quantile gradient-boosting and Holt-Winters cycle forecasts priced through the real tariff engine, with a likely range based on how far off past forecasts for the same meter were, explainable anomaly detection (rules plus Isolation Forest), an Energy Explainer that answers customer questions with rule-based templates filled from the ledger and TF-IDF retrieval over six help guides (an LLM is optional and only rephrases), and an agent triage assistant whose numbers also come from the ledger |
 | Customer insight | An anonymous comparison with similar homes (same connection type and load band, shown only when at least four peers exist), bill-shock warnings against a monthly budget, and CSV export of bills and payments |
 | Operations | Executive KPIs (billed vs collected, collection efficiency, aging, slab mix, anomalies, SLA compliance) with a regional loss-proxy and collection table, a consumer 360° view with contact, budget and meter changes, a tariff studio with a draft editor, a support desk with table and Kanban views, a Ctrl+K command palette, RBAC for five roles and an append-only audit trail with recorded state |
 
@@ -73,7 +73,7 @@ Optional profiles:
 | Profile | Command | Adds |
 | --- | --- | --- |
 | Observability | `docker compose -f docker-compose.yml -f docker-compose.observability.yml up -d` | Prometheus on `127.0.0.1:9090` and Grafana on `127.0.0.1:3000` with a provisioned GridIQ dashboard. Set `GRAFANA_ADMIN_PASSWORD` first. |
-| Local LLM | `docker compose -f docker-compose.yml -f docker-compose.ai-local.yml up -d` | Ollama for the Copilot. Pull a model once with `docker compose exec ollama ollama pull llama3.2:3b`. Answers that introduce numbers not in the customer's data are rejected in favour of the deterministic answer. |
+| Local LLM | `docker compose -f docker-compose.yml -f docker-compose.ai-local.yml up -d` | Ollama to rephrase the Energy Explainer's answers. Pull a model once with `docker compose exec ollama ollama pull llama3.2:3b`. A rephrasing that introduces numbers not in the customer's data is rejected in favour of the rule-based answer. |
 | API docs (development) | `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d` | The Core API on `127.0.0.1:8081`, with Swagger UI at `/swagger-ui.html` and the OpenAPI document at `/v3/api-docs`. Loopback only; do not use it for a shared deployment. |
 
 ## Checks
@@ -81,10 +81,10 @@ Optional profiles:
 | Component | Command | Current result |
 | --- | --- | --- |
 | Core API, from `backend` | `./mvnw verify` (`mvnw.cmd verify` on Windows) | 66 tests: Testcontainers integration suites, a suite that boots the production profile, scheduler-lock checks, unit tests for late fees, forecast bands, the AI service and error handling, 26 tariff engine cases and the Spring Modulith boundary check; 87% line and 66% branch coverage, with the build failing below 85% and 60% (JaCoCo report in `target/site/jacoco`) |
-| ML service, from `ml-service` in a Python 3.12+ venv | `pip install -e '.[dev]'`, `ruff check .`, `pytest --cov=app` | 77 tests with 91% coverage, including forecast MAPE under 15%, a cycle band that covers the true total at least 75% of the time at a nominal 80%, midnight IST alignment, recall of three injected anomaly scenarios and the copilot grounding guard |
+| ML service, from `ml-service` in a Python 3.12+ venv | `pip install -e '.[dev]'`, `ruff check .`, `pytest --cov=app` | 83 tests (91% coverage when last measured, before the forecast model cache), including forecast MAPE under 15%, a cycle band that covers the true total at least 75% of the time at a nominal 80%, midnight IST alignment, the forecast model cache, recall of three injected anomaly scenarios and the Energy Explainer's grounding guard |
 | Frontend, from `frontend` | `npm ci`, `npm run lint`, `npm test`, `npm run build` | Lint clean, 126 unit tests, 344 kB initial bundle (91 kB gzipped) with no budget warnings |
-| End-to-end, from `frontend` with the demo stack running | `E2E_DEMO_PASSWORD=<DEMO_PASSWORD> npm run e2e` (set `E2E_MAILPIT_URL` if Mailpit is not on port 8025) | 22 Playwright journeys covering security headers, registration with email verification, payments, Copilot, complaints, staff workflows, account switching, the command palette, VEE tools, the Kanban desk, auto-pay, and a clean console with no horizontal scroll at 375, 768 and 1440 px |
-| Load | see [k6-smoke.js](tests/load/k6-smoke.js); add `K6_PROFILE=mixed` for the mixed workload | Smoke, 25 virtual users: p95 of 10 ms with 0% errors over 7,405 requests. Mixed, 100 virtual users plus forecasts, Copilot chat and the executive overview: p95 of 9 ms (Copilot 35 ms) with 0% errors over 29,323 requests. Measured on 2 December 2026; k6's summaries are in [docs/load](docs/load). Repeat runs on 4 December, beside other running containers, also had 0% errors, with a p95 of 20 ms (smoke) and 25 to 273 ms (mixed) |
+| End-to-end, from `frontend` with the demo stack running | `E2E_DEMO_PASSWORD=<DEMO_PASSWORD> npm run e2e` (set `E2E_MAILPIT_URL` if Mailpit is not on port 8025) | 22 Playwright journeys covering security headers, registration with email verification, payments, the Energy Explainer, complaints, staff workflows, account switching, the command palette, VEE tools, the Kanban desk, auto-pay, and a clean console with no horizontal scroll at 375, 768 and 1440 px |
+| Load | see [k6-smoke.js](tests/load/k6-smoke.js); add `K6_PROFILE=mixed` for the mixed workload | Smoke, 25 virtual users: p95 of 10 ms with 0% errors over 7,405 requests. Mixed, 100 virtual users plus forecasts, Energy Explainer chat and the executive overview: p95 of 9 ms (Energy Explainer 35 ms) with 0% errors over 29,323 requests. Measured on 2 December 2026; k6's summaries are in [docs/load](docs/load). Repeat runs on 4 December, beside other running containers, also had 0% errors, with a p95 of 20 ms (smoke) and 25 to 273 ms (mixed) |
 
 ## Documentation
 
@@ -99,7 +99,8 @@ Optional profiles:
 ```text
 backend/      Spring Boot 4 + Spring Modulith Core API (identity, consumer, metering, tariff, billing, payment,
               support, notification, analytics, audit) with Flyway migrations
-ml-service/   FastAPI forecasting, anomaly detection and copilot service with a local knowledge base
+ml-service/   FastAPI service for forecasting, anomaly detection and the Energy Explainer's rule-based answers, with
+              a local knowledge base
 frontend/     Angular 21 zoneless SPA (customer portal and operations portal) and Playwright tests
 infra/        Nginx, Compose start scripts, Prometheus and Grafana provisioning
 tests/load/   k6 load smoke test

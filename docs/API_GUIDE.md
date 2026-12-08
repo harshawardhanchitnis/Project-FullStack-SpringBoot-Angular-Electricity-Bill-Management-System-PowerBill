@@ -97,7 +97,7 @@ days for staff.
 | --- | --- | --- |
 | `GET /analytics/consumer/overview?meterId` | Customer | Cycle usage, slab position, 12-month history, hourly profile, time-of-day split, receivables, outages and `peers`: the last 30 days against the median and quartiles of meters with the same connection type and load band (null when fewer than four peers) |
 | `GET /ai/forecast/{meterId}` | Customer | P10/P50/P90 energy and bill for the cycle, net days to the next slab after any solar credit, model name and `source` (`ml` or `fallback`). 30 requests a minute per user |
-| `POST /ai/copilot/chat` | Customer | `{message, meterId?, history?}`. 20 requests a minute per user, shared with triage; over the limit returns 429 with `Retry-After` |
+| `POST /ai/copilot/chat` | Customer | The Energy Explainer (the path keeps its earlier Copilot name): a rule-based answer built from the customer's own data, with citations, suggestions and `providerUsed` (an optional LLM only rephrases). `{message, meterId?, history?}`. 20 requests a minute per user, shared with triage; over the limit returns 429 with `Retry-After` |
 | `GET /ops/analytics/executive` | Staff | Revenue, collection efficiency, aging, slab mix, anomalies, SLA statistics (compliance is tickets resolved within SLA in the last 90 days over those resolved plus open tickets already breached) and `regions` (metered vs billed kWh as a loss proxy, collection efficiency, overdue amount and open anomalies per region for the last three billed months) |
 | `POST /ops/ai/complaints/{id}/triage` | Support, field, admin | Summary, likely cause, evidence, next steps, a suggested priority and reply, and `providerUsed` |
 | `GET /ops/audit?q` | Super admin | Audit trail filtered by action, entity or correlation ID. Entries include `actorName`, `actorEmail` and the recorded `afterState` |
@@ -105,4 +105,5 @@ days for staff.
 ## Internal ML service
 
 Reachable only on the Compose network with `X-Internal-Api-Key`: `POST /ml/v1/forecast`, `POST /ml/v1/anomalies/detect`,
-`POST /ml/v1/copilot/respond` and `POST /ml/v1/copilot/triage`, plus `GET /health` and `GET /metrics`.
+`POST /ml/v1/copilot/respond` (the Energy Explainer) and `POST /ml/v1/copilot/triage`, plus `GET /health` and
+`GET /metrics` (Prometheus, including forecast fit time and model cache hits and misses).

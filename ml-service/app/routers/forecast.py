@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
 from app.schemas import DailyBand, ForecastRequest, ForecastResponse
 from app.services import forecaster
@@ -8,15 +8,16 @@ MIN_HISTORY_DAYS = 7
 
 
 @router.post("/forecast")
-def forecast(request: ForecastRequest) -> ForecastResponse:
-    history = [(point.day, point.importKwh) for point in request.history if point.day < request.asOf]
+def forecast(body: ForecastRequest, request: Request) -> ForecastResponse:
+    history = [(point.day, point.importKwh) for point in body.history if point.day < body.asOf]
     days = len({day for day, _ in history})
     if days < MIN_HISTORY_DAYS:
         raise HTTPException(status_code=422, detail=(
             f"At least {MIN_HISTORY_DAYS} days of history before asOf are required; {days} provided."))
-    result = forecaster.forecast(history, request.asOf, request.cycleEnd)
+    # Fitted models are reused while the meter's history is unchanged (see services/model_cache).
+    result = forecaster.forecast(history, body.asOf, body.cycleEnd, request.app.state.forecast_models, body.meterId)
     return ForecastResponse(
-        meterId=request.meterId,
+        meterId=body.meterId,
         horizonDays=len(result.bands),
         # The cycle band is calibrated on backtests, not added up from the daily quantiles (see forecaster).
         predictedKwhP10=result.total_p10,

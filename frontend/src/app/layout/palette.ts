@@ -26,7 +26,7 @@ const COPILOT_QUESTIONS = [
 
 /**
  * Ctrl/Cmd+K command palette: jump to any page the user may open, or search records. Staff search consumers, bills
- * and tickets; customers search their bills and tickets or ask the Energy Copilot. Arrow keys move, Enter opens.
+ * and tickets; customers search their bills and tickets or ask the Energy Explainer. Arrow keys move, Enter opens.
  */
 @Component({
   selector: 'app-palette',
@@ -87,7 +87,7 @@ export class CommandPalette {
       .map((route): Command => ({ group: 'Pages', label: route.label, run: () => this.go(route.path) }));
     const questions = this.portal() === 'customer'
       ? COPILOT_QUESTIONS.filter((question) => !term || question.toLowerCase().includes(term))
-        .map((question): Command => ({ group: 'Ask Copilot', label: question, run: () => this.copilot.ask(question) }))
+        .map((question): Command => ({ group: 'Ask the Energy Explainer', label: question, run: () => this.copilot.ask(question) }))
       : [];
     return [...pages, ...this.records(), ...questions].slice(0, 30);
   });

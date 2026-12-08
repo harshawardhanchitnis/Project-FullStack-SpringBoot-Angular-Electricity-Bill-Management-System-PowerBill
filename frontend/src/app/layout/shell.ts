@@ -119,9 +119,9 @@ const OPS_NAV: NavItem[] = [
             </button>
             @if (portal() === 'customer') {
               <button type="button" class="btn-secondary btn-sm hidden sm:inline-flex" (click)="copilotOpen.set(true)">
-                <svg lucideSparkles [size]="15" aria-hidden="true"></svg> Copilot
+                <svg lucideSparkles [size]="15" aria-hidden="true"></svg> Explainer
               </button>
-              <button type="button" class="icon-btn sm:hidden" aria-label="Open Energy Copilot" (click)="copilotOpen.set(true)">
+              <button type="button" class="icon-btn sm:hidden" aria-label="Open Energy Explainer" (click)="copilotOpen.set(true)">
                 <svg lucideSparkles [size]="18" aria-hidden="true"></svg>
               </button>
             }

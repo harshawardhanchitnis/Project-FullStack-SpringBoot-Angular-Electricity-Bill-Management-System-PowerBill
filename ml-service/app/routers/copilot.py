@@ -3,6 +3,8 @@ from fastapi import APIRouter, Request
 from app.schemas import Citation, CopilotRequest, CopilotResponse, TriageRequest, TriageResponse
 from app.services import copilot_engine, llm
 
+# The Energy Explainer (rule-based answers, optionally rephrased by an LLM) and the support triage assistant. The
+# paths, module names and settings keep the feature's earlier name, Energy Copilot, so the Core API is unchanged.
 router = APIRouter(prefix="/ml/v1/copilot", tags=["copilot"])
 
 

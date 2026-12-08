@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from app.auth import require_internal_key
 from app.config import Settings
 from app.routers import anomalies, copilot, forecast
+from app.services.model_cache import ModelCache
 from app.services.rag_store import RagStore
 
 
@@ -25,6 +26,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.settings = settings
     application.state.api_key = settings.resolved_api_key()
     application.state.rag = RagStore()
+    application.state.forecast_models = ModelCache(settings.forecast_cache_size)
 
     @application.get("/health")
     def health() -> HealthStatus:
