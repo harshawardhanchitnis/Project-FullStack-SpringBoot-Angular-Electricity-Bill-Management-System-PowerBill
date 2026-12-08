@@ -17,10 +17,15 @@ it), and the band is the median total plus or minus 1.2816 times the root-mean-s
 errors. Errors that persist from day to day, and any bias, are therefore measured rather than assumed. That band
 covered 78-98%: it errs wide when history is long and steady, because the earlier backtest models had less of it to
 learn from. The same backtest gives the reported MAPE over its first 14 days.
+
+The service passes a ModelCache (see model_cache), so the gradient-boosted models of a meter's history are reused
+while they stay in the cache and no new or corrected reading has changed the history. The fits are deterministic, so
+a forecast is the same with and without the cache.
 """
 
 from __future__ import annotations
 
+import hashlib
 import math
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -28,7 +33,10 @@ from datetime import date, timedelta
 import numpy as np
 from sklearn.ensemble import HistGradientBoostingRegressor
 
+from app.services.model_cache import ModelCache
+
 QUANTILES = (0.1, 0.5, 0.9)
+GBM_SETTINGS = {"max_iter": 150, "learning_rate": 0.06, "max_leaf_nodes": 15, "min_samples_leaf": 8, "random_state": 7}
 MIN_GBM_DAYS = 60
 SEASON = 7
 Z80 = 1.2815516  # standard normal quantile for a central 80% band
@@ -116,18 +124,32 @@ def _fit_gbm(
     targets = values[28:]
     models = []
     for quantile in quantiles:
-        model = HistGradientBoostingRegressor(
-            loss="quantile",
-            quantile=quantile,
-            max_iter=150,
-            learning_rate=0.06,
-            max_leaf_nodes=15,
-            min_samples_leaf=8,
-            random_state=7,
-        )
+        model = HistGradientBoostingRegressor(loss="quantile", quantile=quantile, **GBM_SETTINGS)
         model.fit(np.asarray(rows), targets)
         models.append(model)
     return models
+
+
+class _Fitter:
+    """Fits the gradient-boosted models of one daily series, through the model cache when there is one."""
+
+    def __init__(self, values: np.ndarray, start: date, cache: ModelCache | None, meter_id: str) -> None:
+        self.values, self.start, self.cache = values, start, cache
+        # The history's version: a new latest reading changes the last day and length, and a corrected earlier
+        # reading changes the digest. The model settings are part of the key too.
+        last = start + timedelta(days=len(values) - 1)
+        digest = hashlib.blake2b(values.tobytes(), digest_size=16).hexdigest()
+        self.version = (meter_id, start, last, len(values), digest, tuple(sorted(GBM_SETTINGS.items())))
+
+    def gbm(self, length: int, quantiles: tuple[float, ...], fit_name: str) -> list[HistGradientBoostingRegressor]:
+        """Models fitted on the first `length` days."""
+
+        def fit() -> list[HistGradientBoostingRegressor]:
+            return _fit_gbm(self.values[:length], self.start, quantiles)
+
+        if self.cache is None:
+            return fit()
+        return self.cache.get_or_fit((*self.version, length, quantiles), fit_name, fit)
 
 
 def _recursive(
@@ -145,13 +167,13 @@ def _recursive(
     return output
 
 
-def _predict(values: np.ndarray, start: date, horizon: int) -> tuple[np.ndarray, str]:
+def _predict(values: np.ndarray, start: date, horizon: int, fitter: _Fitter) -> tuple[np.ndarray, str]:
     hw, residual = holt_winters(values, horizon)
     if len(values) < MIN_GBM_DAYS:
         widths = np.array([1.2816 * residual * math.sqrt(1 + h / 7) for h in range(horizon)])
         bands = np.column_stack([np.maximum(hw - widths, 0), hw, hw + widths])
         return bands, "holt-winters (weekly)"
-    gbm = _recursive(_fit_gbm(values, start), values, start, horizon)
+    gbm = _recursive(fitter.gbm(len(values), QUANTILES, "live"), values, start, horizon)
     median = 0.6 * gbm[:, 1] + 0.4 * hw
     low = np.minimum(gbm[:, 0], median)
     high = np.maximum(gbm[:, 2], median)
@@ -160,7 +182,7 @@ def _predict(values: np.ndarray, start: date, horizon: int) -> tuple[np.ndarray,
     )
 
 
-def _backtest(values: np.ndarray, start: date, length: int) -> tuple[np.ndarray, np.ndarray]:
+def _backtest(values: np.ndarray, start: date, length: int, fitter: _Fitter) -> tuple[np.ndarray, np.ndarray]:
     """Actual values and errors (actual minus median) of the live model setup from earlier origins.
 
     Both arrays have one row per origin and `length` columns.
@@ -180,7 +202,7 @@ def _backtest(values: np.ndarray, start: date, length: int) -> tuple[np.ndarray,
         index += len(group)
         boosted = np.zeros((len(group), length))
         if gbm:
-            model = _fit_gbm(values[: group[0]], start, (0.5,))[0]
+            model = fitter.gbm(group[0], (0.5,), "backtest")[0]
             paths = [np.concatenate([values[:c], np.zeros(length)]) for c in group]
             for step in range(length):
                 rows = np.asarray([_features(path, start, c + step) for path, c in zip(paths, group, strict=True)])
@@ -196,13 +218,20 @@ def _backtest(values: np.ndarray, start: date, length: int) -> tuple[np.ndarray,
     return np.asarray(actuals).reshape(-1, length), np.asarray(errors).reshape(-1, length)
 
 
-def forecast(history: list[tuple[date, float]], as_of: date, cycle_end: date) -> Forecast:
+def forecast(
+    history: list[tuple[date, float]],
+    as_of: date,
+    cycle_end: date,
+    cache: ModelCache | None = None,
+    meter_id: str = "",
+) -> Forecast:
     start, values = fill_series(history)
+    fitter = _Fitter(values, start, cache, meter_id)
     last = start + timedelta(days=len(values) - 1)
     # Days between the last observation and as_of are forecast too, then discarded.
     gap = max((as_of - last).days - 1, 0)
     horizon = (cycle_end - as_of).days
-    bands, model = _predict(values, start, gap + horizon)
+    bands, model = _predict(values, start, gap + horizon, fitter)
     bands = bands[gap:]
     output = [
         Band(as_of + timedelta(days=i), round(b[0], 4), round(b[1], 4), round(b[2], 4))
@@ -217,7 +246,7 @@ def forecast(history: list[tuple[date, float]], as_of: date, cycle_end: date) ->
             trend = round((recent - baseline) / baseline * 100, 1)
 
     # The backtest covers the gap days as well, so its errors line up with the forecast days that are kept.
-    actuals, errors = _backtest(values, start, gap + max(horizon, MAPE_DAYS))
+    actuals, errors = _backtest(values, start, gap + max(horizon, MAPE_DAYS), fitter)
     median_total = float(sum(band.p50 for band in output))
     if len(errors) >= MIN_BACKTEST_ORIGINS:
         totals = errors[:, gap : gap + horizon].sum(axis=1)

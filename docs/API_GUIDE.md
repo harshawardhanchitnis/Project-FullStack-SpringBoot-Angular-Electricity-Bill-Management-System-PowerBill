@@ -102,4 +102,5 @@ return `{content, page, size, totalElements}`.
 ## Internal ML service
 
 Reachable only on the Compose network with `X-Internal-Api-Key`: `POST /ml/v1/forecast`, `POST /ml/v1/anomalies/detect`,
-`POST /ml/v1/copilot/respond` and `POST /ml/v1/copilot/triage`, plus `GET /health` and `GET /metrics`.
+`POST /ml/v1/copilot/respond` and `POST /ml/v1/copilot/triage`, plus `GET /health` and
+`GET /metrics` (Prometheus, including forecast fit time and model cache hits and misses).
