@@ -6,6 +6,7 @@ import java.io.BufferedReader;
 import java.math.BigDecimal;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.lang.reflect.Method;
 import java.net.URI;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -18,9 +19,13 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationContext;
+import org.springframework.util.ClassUtils;
 import tools.jackson.databind.JsonNode;
 
 class SupportNotificationFlowTests extends IntegrationTestSupport {
+    @Autowired ApplicationContext context;
 
     @Test
     void runsTheComplaintLifecycleWithSlaInternalNotesAndCsat() throws Exception {
@@ -72,7 +77,8 @@ class SupportNotificationFlowTests extends IntegrationTestSupport {
         assertThat(json(rated).path("history").size()).isEqualTo(4);
 
         assertThat(awaitNotification(customer, "COMPLAINT")).isTrue();
-        var queue = json(call("GET", "/ops/complaints?status=OPEN&priority=CRITICAL", null, agent, null));
+        sweepSlaBreaches();
+        var queue =json(call("GET", "/ops/complaints?status=OPEN&priority=CRITICAL", null, agent, null));
         assertThat(queue.path("totalElements").asInt()).isGreaterThanOrEqualTo(1);
         assertThat(queue.path("content").get(0).path("slaBreached").asBoolean()).isTrue();
     }
@@ -161,6 +167,7 @@ class SupportNotificationFlowTests extends IntegrationTestSupport {
         assertThat(call("GET", "/ai/forecast/" + meter, null, demoToken("customer13"), null).statusCode())
                 .isEqualTo(404);
 
+        sweepSlaBreaches();
         var executive = call("GET", "/ops/analytics/executive", null, demoToken("billing"), null);
         assertThat(executive.statusCode()).withFailMessage(executive.body()).isEqualTo(200);
         var kpis = json(executive);
@@ -206,6 +213,21 @@ class SupportNotificationFlowTests extends IntegrationTestSupport {
         var response = call("PATCH", "/ops/complaints/" + id, body, token, null);
         assertThat(response.statusCode()).withFailMessage(response.body()).isEqualTo(200);
         return json(response);
+    }
+
+    /**
+     * Runs the SLA sweep now. The demo seed flags its overdue tickets through the locked sweep, but when the scheduled
+     * run fires while the seed is still writing, that run holds the lock for four minutes and the seed's call is
+     * skipped, so the breaches would only appear at the next tick. The lock is expired by ending it when it was taken:
+     * ShedLock writes the UTC clock into these columns, so comparing them with now() is off by the session time zone.
+     * (ShedLock remembers that the row exists, so the row is expired rather than deleted.)
+     */
+    private void sweepSlaBreaches() throws Exception {
+        db.sql("UPDATE shedlock SET lock_until=locked_at WHERE name='support-sla-sweep'").update();
+        Object support = context.getBean("supportService");
+        Method sweep = ClassUtils.getUserClass(support).getDeclaredMethod("flagBreaches");
+        sweep.setAccessible(true);
+        sweep.invoke(support);
     }
 
     private boolean awaitNotification(String token, String category) throws Exception {

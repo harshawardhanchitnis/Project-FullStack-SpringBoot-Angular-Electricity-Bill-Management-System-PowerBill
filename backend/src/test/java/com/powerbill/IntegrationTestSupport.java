@@ -18,6 +18,7 @@ import com.lowagie.text.pdf.parser.PdfTextExtractor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -35,6 +36,7 @@ import tools.jackson.databind.ObjectMapper;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("dev")
+@Import(StatementRecorder.class)
 abstract class IntegrationTestSupport {
 
     static final GenericContainer<?> REDIS = new GenericContainer<>(DockerImageName
@@ -138,7 +140,7 @@ abstract class IntegrationTestSupport {
             Map<String, String> headers) throws Exception {
         var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/v1" + path))
                 .timeout(Duration.ofSeconds(30)).header("X-Request-Id", "phase2-integration");
-        headers.forEach(request::header);
+        headers.forEach(request::setHeader); // a header passed in replaces the default, such as X-Request-Id
         if (bearer != null) {
             request.header("Authorization", "Bearer " + bearer);
         }
