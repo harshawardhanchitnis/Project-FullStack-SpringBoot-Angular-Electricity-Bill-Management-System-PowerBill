@@ -75,8 +75,8 @@ days for staff.
 | `POST /payments/checkout` | Customer | `{billIds, paymentMethod: UPI\|CREDIT_CARD\|DEBIT_CARD\|NET_BANKING}` (`AUTO_PAY` is reserved for mandate charges) with an `Idempotency-Key` UUID header. Returns 201, or 200 for a replay; 409 if a bill already has an open checkout; 422 if the key was used for a different request |
 | `POST /payments/sandbox/{id}/confirm` | Customer | `{outcome: SUCCEEDED\|FAILED}`. The sandbox signs a gateway event and posts it to the webhook handler. Development profile only (`PAYMENT_SANDBOX_ENABLED`); otherwise 404, and checkout answers 503 because no gateway is configured |
 | `POST /webhooks/payments/{provider}` | Gateway | Requires `X-GridIQ-Signature: t=<unix>,v1=<hex HMAC-SHA256 of "t.body">` within five minutes |
-| `GET /payments`, `GET /payments/{id}`, `GET /payments/{id}/receipt/pdf` | Customer | History, allocations and receipts |
-| `GET /ops/payments?status&accountId` | Billing, admin | Payment ledger |
+| `GET /payments`, `GET /payments/{id}`, `GET /payments/{id}/receipt/pdf` | Customer | History (newest first), one payment and its receipt. List items have the same shape as `GET /payments/{id}`, `allocations` included |
+| `GET /ops/payments?status&accountId` | Billing, admin | Payment ledger, newest first, in the same shape as `GET /payments/{id}` |
 | `POST /ops/payments/auto-pay/run` | Billing, admin | Runs the auto-pay sweep now and returns `{settledBills}`. Each bill's idempotency key is derived from its ID, so it can never be charged twice |
 
 ## Support, outages and notifications
