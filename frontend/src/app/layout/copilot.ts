@@ -10,7 +10,7 @@ import { Dialog } from '../shared/ui';
 
 const DEFAULT_SUGGESTIONS = ['Why did my bill change?', 'What will this month cost?', 'How can I save at peak time?'];
 
-/** Lets any customer page open the Copilot drawer. */
+/** Lets any customer page open the Energy Explainer drawer. */
 @Injectable({ providedIn: 'root' })
 export class CopilotState {
   readonly open = signal(false);
@@ -60,8 +60,8 @@ export function renderMarkdown(text: string): string {
   selector: 'app-copilot',
   imports: [Dialog, FormsModule, LucideEraser, LucideSend, LucideSparkles],
   template: `
-    <app-dialog [open]="open()" [drawer]="true" heading="Energy Copilot"
-                subheading="Answers use your own bills, tariff and meter data." (closed)="closed.emit()">
+    <app-dialog [open]="open()" [drawer]="true" heading="Energy Explainer"
+                subheading="Rule-based answers from your own bills, tariff and meter data." (closed)="closed.emit()">
       <div class="flex min-h-full flex-col gap-4" aria-live="polite">
         @if (turns().length) {
           <div class="flex justify-end">
@@ -99,7 +99,7 @@ export function renderMarkdown(text: string): string {
           }
         }
         @if (busy()) {
-          <div class="skeleton h-16 w-3/4" aria-label="The assistant is answering"></div>
+          <div class="skeleton h-16 w-3/4" aria-label="The Energy Explainer is answering"></div>
         }
         <div #end></div>
       </div>
@@ -190,7 +190,7 @@ export class CopilotDrawer {
       }]);
       this.suggestions.set(answer.suggestions);
     } catch (error) {
-      const text = problemMessage(error, 'The assistant is unavailable right now.');
+      const text = problemMessage(error, 'The Energy Explainer is unavailable right now.');
       this.turns.update((turns) => [...turns, { role: 'assistant', content: text, html: renderMarkdown(text) }]);
     } finally {
       this.busy.set(false);

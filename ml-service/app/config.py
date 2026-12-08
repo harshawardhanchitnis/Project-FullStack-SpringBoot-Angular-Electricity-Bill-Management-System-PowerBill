@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     service_name: str = "gridiq-ml"
     api_key: str = ""
     api_key_file: Path = Path("/run/gridiq/ml/ml-api-key")
+    # The LLM that may rephrase Energy Explainer answers: deterministic (none), ollama, openai or gemini.
     copilot_provider: str = "deterministic"
     llm_api_key: str = ""
     ollama_url: str = "http://ollama:11434"

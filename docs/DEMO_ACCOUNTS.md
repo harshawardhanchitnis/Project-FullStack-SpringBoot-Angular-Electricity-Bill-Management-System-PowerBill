@@ -7,7 +7,7 @@ email.
 
 | Persona | Email | What to look at |
 | --- | --- | --- |
-| Residential customer with two meters and a budget | `customer01@demo.powerbill.invalid` | Bill-shock alert, two meters, slab progress, Copilot |
+| Residential customer with two meters and a budget | `customer01@demo.powerbill.invalid` | Bill-shock alert, two meters, slab progress, Energy Explainer |
 | Rooftop solar prosumer | `customer06@demo.powerbill.invalid` | Solar export, kWh credit carried forward, an outage ticket |
 | Commercial account | `customer10@demo.powerbill.invalid` | Higher tariff, voltage complaint assigned to a field engineer |
 | Industrial account | `customer15@demo.powerbill.invalid` | Industrial tariff, outage notifications for Mumbai 400001 |
