@@ -36,12 +36,12 @@ from `frontend`.
 | --- | --- |
 | Smart metering | Hourly TimescaleDB hypertable with continuous aggregates, VEE checks (load, export, voltage, power factor), CSV and Green Button ESPI import and export, estimation and audited corrections, staff VEE tools for inspecting flagged and missing hours, and a 12-month AMI simulator with injected tamper, flatline and night-baseload scenarios |
 | Tariff engine | Effective-dated, versioned plans with telescopic slabs, time-of-day windows, solar carry-forward or cash credit, fixed charge per kW, FAC, electricity duty and GST, all computed with `BigDecimal` to the paisa, plus a what-if simulator for load shifting and rooftop solar payback |
-| Billing and payments | Immutable invoices enforced by a database trigger, idempotent batch billing runs with dry-run preview, credit and debit notes, accrued late fees, a double-entry ledger whose journals must balance at commit, atomic multi-bill checkout with `Idempotency-Key`, auto-pay, a payment gateway interface with an HMAC-SHA256 signed sandbox, and PDF invoices and receipts with QR codes |
+| Billing and payments | Immutable invoices enforced by a database trigger, idempotent batch billing runs with dry-run preview, credit and debit notes, accrued late fees, a double-entry ledger whose journals must balance at commit, atomic multi-bill checkout with `Idempotency-Key`, auto-pay for active accounts, a payment gateway interface with an HMAC-SHA256 signed sandbox, and PDF invoices and receipts with QR codes |
 | Support and outages | Complaint state machine with SLA deadlines and breach sweeps, public replies and internal notes, CSAT, and outage incidents targeted by pincode |
 | Notifications | Spring Modulith events drive in-app notifications, live Server-Sent Events fanned out across instances through Redis pub/sub, and HTML email through Mailpit |
-| Intelligence | Quantile gradient-boosting and Holt-Winters cycle forecasts priced through the real tariff engine, with a likely range based on how far off past forecasts for the same meter were, explainable anomaly detection (rules plus Isolation Forest), an Energy Explainer that answers customer questions with rule-based templates filled from the ledger and TF-IDF retrieval over six help guides (an LLM is optional and only rephrases), and an agent triage assistant whose numbers also come from the ledger |
+| Intelligence | Quantile gradient-boosting and Holt-Winters cycle forecasts priced through the real tariff engine, with fitted models cached per meter and history version, with a likely range based on how far off past forecasts for the same meter were, explainable anomaly detection (rules plus Isolation Forest), an Energy Explainer that answers customer questions with rule-based templates filled from the ledger and TF-IDF retrieval over six help guides (an LLM is optional and only rephrases), and an agent triage assistant whose numbers also come from the ledger |
 | Customer insight | An anonymous comparison with similar homes (same connection type and load band, shown only when at least four peers exist), bill-shock warnings against a monthly budget, and CSV export of bills and payments |
-| Operations | Executive KPIs (billed vs collected, collection efficiency, aging, slab mix, anomalies, SLA compliance) with a regional loss-proxy and collection table, a consumer 360° view with contact, budget and meter changes, a tariff studio with a draft editor, a support desk with table and Kanban views, a Ctrl+K command palette, RBAC for five roles and an append-only audit trail with recorded state |
+| Operations | Executive KPIs (billed vs collected, collection efficiency, aging, slab mix, anomalies, SLA compliance) with a regional loss-proxy and collection table, a consumer 360° view with contact, budget and meter changes, a bill explorer that pages with a signed keyset cursor (constant cost at any depth; see [the EXPLAIN comparison](docs/load/ops-bill-paging-explain.md)), a tariff studio with a draft editor, a support desk with table and Kanban views, a Ctrl+K command palette, RBAC for five roles and an append-only audit trail with recorded state |
 
 ## Run locally
 
@@ -98,7 +98,8 @@ Optional profiles:
 
 ```text
 backend/      Spring Boot 4 + Spring Modulith Core API (identity, consumer, metering, tariff, billing, payment,
-              support, notification, analytics, audit) with Flyway migrations
+              support, notification, analytics, audit) with Flyway migrations; JdbcClient everywhere except the
+              notification module, which uses Spring Data JPA
 ml-service/   FastAPI service for forecasting, anomaly detection and the Energy Explainer's rule-based answers, with
               a local knowledge base
 frontend/     Angular 21 zoneless SPA (customer portal and operations portal) and Playwright tests
