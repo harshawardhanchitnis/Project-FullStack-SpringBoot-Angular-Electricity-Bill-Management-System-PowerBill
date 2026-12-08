@@ -4,7 +4,7 @@
 # The copilot keeps its deterministic, grounded answer whenever the model is slow, missing or ungrounded.
 services:
   ollama:
-    image: ollama/ollama:0.12.3
+    image: ollama/ollama:0.12.3@sha256:c622a7adec67cf5bd7fe1802b7e26aa583a955a54e91d132889301f50c3e0bd0
     volumes:
       - ollama-models:/root/.ollama
     networks: [app]
