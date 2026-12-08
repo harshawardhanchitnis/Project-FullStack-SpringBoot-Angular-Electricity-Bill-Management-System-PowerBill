@@ -173,7 +173,7 @@
               <goal>report</goal>
             </goals>
           </execution>
-          <!-- Coverage gate: the build fails if line coverage drops below 85% or branch coverage below 60%. -->
+          <!-- Coverage gate: the build fails if line coverage drops below 85% or branch coverage below 75%. -->
           <execution>
             <id>check</id>
             <phase>verify</phase>
@@ -193,7 +193,7 @@
                     <limit>
                       <counter>BRANCH</counter>
                       <value>COVEREDRATIO</value>
-                      <minimum>0.60</minimum>
+                      <minimum>0.75</minimum>
                     </limit>
                   </limits>
                 </rule>
