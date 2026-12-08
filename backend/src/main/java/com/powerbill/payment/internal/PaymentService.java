@@ -37,8 +37,6 @@ import tools.jackson.databind.ObjectMapper;
 @Service
 class PaymentService {
     static final Duration CHECKOUT_TTL = Duration.ofMinutes(30);
-    /** Methods a customer can choose; AUTO_PAY is used only by the auto-pay service. */
-    private static final String METHODS = "UPI|CREDIT_CARD|DEBIT_CARD|NET_BANKING|AUTO_PAY";
     private final PaymentStore store;
     private final BillingLedger billing;
     private final AccountDirectory accounts;
@@ -55,16 +53,17 @@ class PaymentService {
     }
 
     @Transactional
-    Checkout checkout(AccountDirectory.Account account, UUID actor, List<UUID> billIds, String method, UUID key,
-            LocalDate asOf, Instant now, RequestContext request) {
-        if (method == null || !method.matches(METHODS)) {
+    Checkout checkout(AccountDirectory.Account account, UUID actor, List<UUID> billIds, PaymentMethod method,
+            UUID key, LocalDate asOf, Instant now, RequestContext request) {
+        if (method == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Select UPI, card or net banking.");
         }
         if (!account.status().equals("ACTIVE")) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Payments are unavailable for this account.");
         }
         var gateway = gateways.checkout(); // 503 before any bill is locked when no gateway is configured
-        String hash = WebhookSigner.sha256(billIds.stream().map(UUID::toString).sorted().toList() + "|" + method);
+        String hash = WebhookSigner.sha256(
+                billIds.stream().map(UUID::toString).sorted().toList() + "|" + method.name());
         var replay = replay(account.id(), key, hash);
         if (replay != null) {
             return replay;
@@ -82,8 +81,8 @@ class PaymentService {
         UUID id = UUID.randomUUID();
         String reference = "PAY-" + token(12);
         var transaction = new PaymentStore.Transaction(id, reference, key, hash, account.id(), actor, gateway.provider(),
-                gateway.createOrder(id, amount, "INR"), null, method, amount, "INR", "INITIATED", null, false,
-                OffsetDateTime.ofInstant(now.plus(CHECKOUT_TTL), ZoneOffset.UTC),
+                gateway.createOrder(id, amount, "INR"), null, method, amount, "INR", PaymentStatus.INITIATED, null,
+                false, OffsetDateTime.ofInstant(now.plus(CHECKOUT_TTL), ZoneOffset.UTC),
                 OffsetDateTime.ofInstant(now, ZoneOffset.UTC), null, 0);
         store.insert(transaction);
         for (var payable : payables) {
@@ -117,7 +116,7 @@ class PaymentService {
      * A page of payments in the same shape as {@link #view}. The allocations for the whole page are loaded in one
      * query, so a page costs the same number of statements whatever its size.
      */
-    PaymentStore.Page<Payment> page(UUID accountId, String status, int page, int size) {
+    PaymentStore.Page<Payment> page(UUID accountId, PaymentStatus status, int page, int size) {
         var rows = store.page(accountId, status, page, size);
         var allocations = store.allocations(rows.content().stream().map(PaymentStore.Transaction::id).toList());
         return new PaymentStore.Page<>(rows.content().stream()
@@ -145,8 +144,8 @@ class PaymentService {
 
     record Checkout(Payment payment, boolean replayed) {}
 
-    record Payment(UUID id, String paymentReference, String status, BigDecimal amount, String currency,
-            String paymentMethod, String gatewayProvider, String gatewayOrderId, String gatewayPaymentId,
+    record Payment(UUID id, String paymentReference, PaymentStatus status, BigDecimal amount, String currency,
+            PaymentMethod paymentMethod, String gatewayProvider, String gatewayOrderId, String gatewayPaymentId,
             boolean webhookVerified, String failureReason, OffsetDateTime createdAt, OffsetDateTime expiresAt, OffsetDateTime completedAt,
             List<PaymentStore.Allocation> allocations) {}
 }
@@ -199,7 +198,7 @@ class PaymentSettlement {
         var payment = store.find(id, true).orElseThrow(() ->
                 new ResponseStatusException(HttpStatus.NOT_FOUND, "Payment was not found."));
         if (!store.recordWebhook(eventId, provider, id, WebhookSigner.sha256(body))
-                || !(payment.status().equals("INITIATED") || payment.status().equals("PENDING"))) {
+                || !payment.status().open()) {
             return payments.view(store.find(id, false).orElseThrow());
         }
         var data = event.path("data");
@@ -229,7 +228,7 @@ class PaymentSettlement {
                 settled.increment();
                 settledAmount.increment(amount.doubleValue());
                 events.publishEvent(new PaymentEvents.PaymentSucceeded(id, payment.paymentReference(),
-                        payment.consumerAccountId(), userId, amount, payment.paymentMethod(),
+                        payment.consumerAccountId(), userId, amount, payment.paymentMethod().name(),
                         store.allocations(id).stream().map(PaymentStore.Allocation::billNumber).toList(), settledAt));
                 events.publishEvent(AuditAction.record("PAYMENT_SETTLED", "PAYMENT", id, userId, "CUSTOMER",
                         new RequestContext("webhook:" + eventId, null, "gateway"),
@@ -242,7 +241,7 @@ class PaymentSettlement {
     }
 
     private void fail(PaymentStore.Transaction payment, UUID userId, String reason) {
-        store.fail(payment.id(), "FAILED", reason, true);
+        store.fail(payment.id(), PaymentStatus.FAILED, reason, true);
         events.publishEvent(new PaymentEvents.PaymentFailed(payment.id(), payment.paymentReference(),
                 payment.consumerAccountId(), userId, payment.amount(), reason));
     }
@@ -278,7 +277,7 @@ class SandboxGateway {
      * Builds and signs the event a gateway would send, then processes it as an inbound webhook. Answers 404 unless the
      * sandbox is enabled, because otherwise any customer could approve their own payment.
      */
-    PaymentService.Payment confirm(UUID accountId, UUID id, String outcome, Instant occurredAt) {
+    PaymentService.Payment confirm(UUID accountId, UUID id, Outcome outcome, Instant occurredAt) {
         if (!gateways.sandboxEnabled()) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Not found.");
         }
@@ -286,7 +285,7 @@ class SandboxGateway {
         if (!payment.gatewayProvider().equals("SANDBOX")) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "This payment does not use the sandbox gateway.");
         }
-        if (!payment.status().equals("INITIATED")) {
+        if (payment.status() != PaymentStatus.INITIATED) {
             return payments.view(payment);
         }
         if (!payment.expiresAt().toInstant().isAfter(occurredAt)) {
@@ -299,15 +298,20 @@ class SandboxGateway {
         data.put("gatewayPaymentId", "sbx_pay_" + PaymentService.token(16));
         data.put("amount", payment.amount().toPlainString());
         data.put("occurredAt", occurredAt.toString());
-        if (outcome.equals("FAILED")) {
+        if (outcome == Outcome.FAILED) {
             data.put("failureReason", "Declined by the sandbox issuer");
         }
         Map<String, Object> event = new LinkedHashMap<>();
         event.put("id", "evt_" + PaymentService.token(24).toLowerCase(Locale.ROOT));
-        event.put("type", outcome.equals("SUCCEEDED") ? "payment.succeeded" : "payment.failed");
+        event.put("type", outcome == Outcome.SUCCEEDED ? "payment.succeeded" : "payment.failed");
         event.put("data", data);
         String body = json.writeValueAsString(event);
         return settlement.handle("sandbox", body, signer.sign(body, Instant.now()));
     }
 
+    /** The result a sandbox confirmation makes the gateway report. */
+    enum Outcome {
+        SUCCEEDED,
+        FAILED
+    }
 }

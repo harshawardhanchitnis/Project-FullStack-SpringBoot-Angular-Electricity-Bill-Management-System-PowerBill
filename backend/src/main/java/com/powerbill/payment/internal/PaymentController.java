@@ -16,10 +16,8 @@ import com.powerbill.common.RequestContext;
 import com.powerbill.consumer.AccountDirectory;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
-import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ContentDisposition;
@@ -75,6 +73,9 @@ class PaymentController {
         } catch (IllegalArgumentException invalid) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Send a UUID Idempotency-Key header.");
         }
+        if (!input.paymentMethod().customerSelectable()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Select UPI, card or net banking.");
+        }
         var account = self(jwt);
         var result = payments.checkout(account, UUID.fromString(jwt.getSubject()), input.billIds(),
                 input.paymentMethod(), idempotency, PaymentSettlement.today(), Instant.now(),
@@ -111,7 +112,7 @@ class PaymentController {
     ResponseEntity<byte[]> receipt(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
         var account = self(jwt);
         var payment = payments.view(payments.owned(account.id(), id));
-        if (!payment.status().equals("SUCCEEDED")) {
+        if (payment.status() != PaymentStatus.SUCCEEDED) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "A receipt is available after the payment succeeds.");
         }
         return ResponseEntity.ok().contentType(MediaType.APPLICATION_PDF).cacheControl(CacheControl.noStore())
@@ -120,13 +121,11 @@ class PaymentController {
                 .body(render(account, payment));
     }
 
+    /** All payments, newest first. An unknown {@code status} fails conversion and answers 400. */
     @GetMapping("/ops/payments")
     PaymentStore.Page<PaymentService.Payment> opsPayments(@RequestParam(required = false) UUID accountId,
-            @RequestParam(required = false) String status, @RequestParam(defaultValue = "0") int page,
+            @RequestParam(required = false) PaymentStatus status, @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
-        if (status != null && !status.matches("INITIATED|PENDING|SUCCEEDED|FAILED|EXPIRED")) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown payment status.");
-        }
         return payments.page(accountId, status, checkPage(page, size), size);
     }
 
@@ -138,7 +137,7 @@ class PaymentController {
             details.put("Receipt number", payment.paymentReference());
             details.put("Paid on", STAMP.format(payment.completedAt().toInstant()));
             details.put("Consumer", account.fullName() + " · " + account.consumerNumber());
-            details.put("Method", payment.paymentMethod().replace('_', ' '));
+            details.put("Method", payment.paymentMethod().label());
             details.put("Gateway reference", payment.gatewayPaymentId() == null ? "" : payment.gatewayPaymentId());
             details.put("Signature verified", payment.webhookVerified() ? "Yes" : "No");
             page.details(details);
@@ -167,8 +166,9 @@ class PaymentController {
         return page;
     }
 
+    /** A method outside {@link PaymentMethod} fails to parse and answers 400; {@code AUTO_PAY} is refused above. */
     record CheckoutRequest(@NotEmpty @Size(max = 24) List<@NotNull UUID> billIds,
-            @NotBlank @Pattern(regexp = "UPI|CREDIT_CARD|DEBIT_CARD|NET_BANKING") String paymentMethod) {}
+            @NotNull PaymentMethod paymentMethod) {}
 
-    record SandboxOutcome(@NotBlank @Pattern(regexp = "SUCCEEDED|FAILED") String outcome) {}
+    record SandboxOutcome(@NotNull SandboxGateway.Outcome outcome) {}
 }

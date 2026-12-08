@@ -29,7 +29,8 @@ import org.springframework.stereotype.Component;
 class DemoPayments implements ApplicationRunner {
     private static final Logger LOG = LoggerFactory.getLogger(DemoPayments.class);
     private static final ZoneId INDIA = ZoneId.of("Asia/Kolkata");
-    private static final List<String> METHODS = List.of("UPI", "CREDIT_CARD", "NET_BANKING", "DEBIT_CARD");
+    private static final List<PaymentMethod> METHODS = List.of(PaymentMethod.UPI, PaymentMethod.CREDIT_CARD,
+            PaymentMethod.NET_BANKING, PaymentMethod.DEBIT_CARD);
     private final PaymentService payments;
     private final SandboxGateway sandbox;
     private final BillingLedger billing;
@@ -67,8 +68,9 @@ class DemoPayments implements ApplicationRunner {
                     var checkout = payments.checkout(account, account.userId(), List.of(bill.id()),
                             METHODS.get(index % METHODS.size()), key, payOn, at.minusSeconds(120),
                             new RequestContext("gridiq-demo-seed", null, "seed"));
-                    var result = sandbox.confirm(account.id(), checkout.payment().id(), "SUCCEEDED", at);
-                    if (result.status().equals("SUCCEEDED")) {
+                    var result = sandbox.confirm(account.id(), checkout.payment().id(),
+                            SandboxGateway.Outcome.SUCCEEDED, at);
+                    if (result.status() == PaymentStatus.SUCCEEDED) {
                         paid++;
                     }
                 } catch (RuntimeException failure) {

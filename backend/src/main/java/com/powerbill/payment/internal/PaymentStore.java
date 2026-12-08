@@ -57,7 +57,7 @@ class PaymentStore {
                 VALUES (?,?,?,?,?,?,?,?,?,?,'INITIATED',?,?)
                 """).params(transaction.id(), transaction.paymentReference(), transaction.idempotencyKey(),
                 transaction.requestHash(), transaction.consumerAccountId(), transaction.initiatedBy(),
-                transaction.gatewayProvider(), transaction.gatewayOrderId(), transaction.paymentMethod(),
+                transaction.gatewayProvider(), transaction.gatewayOrderId(), transaction.paymentMethod().name(),
                 transaction.amount(), transaction.expiresAt(), transaction.createdAt()).update();
     }
 
@@ -122,11 +122,11 @@ class PaymentStore {
                 """).params(gatewayPaymentId, Timestamp.from(completedAt), id).update();
     }
 
-    void fail(UUID id, String status, String reason, boolean verified) {
+    void fail(UUID id, PaymentStatus status, String reason, boolean verified) {
         db.sql("""
                 UPDATE payment_transactions SET status=?, failure_reason=?, webhook_verified=?,
                     completed_at=now(), version=version+1 WHERE id=? AND status IN ('INITIATED','PENDING')
-                """).params(status, reason, verified, id).update();
+                """).params(status.name(), reason, verified, id).update();
     }
 
     int expireStale(Instant now) {
@@ -136,25 +136,30 @@ class PaymentStore {
                 """).param(Timestamp.from(now)).update();
     }
 
-    Page<Transaction> page(UUID accountId, String status, int page, int size) {
+    Page<Transaction> page(UUID accountId, PaymentStatus status, int page, int size) {
         String filter = """
                  WHERE (CAST(:account AS uuid) IS NULL OR consumer_account_id=:account)
                    AND (CAST(:status AS text) IS NULL OR status=:status)
                 """;
+        String statusName = status == null ? null : status.name();
         var rows = db.sql(TRANSACTION + filter + " ORDER BY created_at DESC, id LIMIT :size OFFSET :offset")
-                .param("account", accountId, Types.OTHER).param("status", status, Types.VARCHAR)
+                .param("account", accountId, Types.OTHER).param("status", statusName, Types.VARCHAR)
                 .param("size", size).param("offset", (long) page * size).query(Transaction.class).list();
         long total = db.sql("SELECT count(*) FROM payment_transactions " + filter)
-                .param("account", accountId, Types.OTHER).param("status", status, Types.VARCHAR)
+                .param("account", accountId, Types.OTHER).param("status", statusName, Types.VARCHAR)
                 .query(Long.class).single();
         return new Page<>(rows, page, size, total);
     }
 
+    /**
+     * One {@code payment_transactions} row. The status and method columns map to their enums here: reads convert the
+     * stored names, and writes bind {@code name()}.
+     */
     record Transaction(UUID id, String paymentReference, UUID idempotencyKey, String requestHash,
             UUID consumerAccountId, UUID initiatedBy, String gatewayProvider, String gatewayOrderId,
-            String gatewayPaymentId, String paymentMethod, BigDecimal amount, String currency, String status,
-            String failureReason, boolean webhookVerified, OffsetDateTime expiresAt, OffsetDateTime createdAt,
-            OffsetDateTime completedAt, long version) {}
+            String gatewayPaymentId, PaymentMethod paymentMethod, BigDecimal amount, String currency,
+            PaymentStatus status, String failureReason, boolean webhookVerified, OffsetDateTime expiresAt,
+            OffsetDateTime createdAt, OffsetDateTime completedAt, long version) {}
 
     record Allocation(UUID billId, String billNumber, BigDecimal principalAmount, BigDecimal lateFeeAmount) {}
 
