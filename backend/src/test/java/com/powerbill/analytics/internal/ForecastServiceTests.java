@@ -185,6 +185,30 @@ class ForecastServiceTests {
     }
 
     @Test
+    void spreadsADayOverItsUsualHoursWithoutAddingEnergyForHoursMissingFromTheShape() {
+        var day = LocalDate.of(2026, 6, 20);
+        var partial = List.of(new MeterUsage.HourlyUsage(12, new BigDecimal("1"), new BigDecimal("4")),
+                new MeterUsage.HourlyUsage(19, new BigDecimal("3"), BigDecimal.ZERO));
+
+        var intervals = ForecastService.synthesize(day, BigDecimal.TEN, new BigDecimal("2"), partial);
+
+        assertThat(intervals).hasSize(24);
+        BigDecimal imported = intervals.stream().map(TariffPricing.Interval::importKwh)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        assertThat(imported).isBetween(new BigDecimal("9.99"), new BigDecimal("10.01"));
+        // 1 and 3 kWh at noon and 7 pm; each of the other 22 hours takes their average of 2, so 48 in all.
+        assertThat(intervals.get(19).importKwh()).isEqualByComparingTo("0.6250");
+        assertThat(intervals.get(12).importKwh()).isEqualByComparingTo("0.2083");
+        assertThat(intervals.get(0).importKwh()).isEqualByComparingTo("0.4167");
+        assertThat(intervals.get(12).exportKwh()).isEqualByComparingTo("2");
+        assertThat(intervals.get(19).exportKwh()).isEqualByComparingTo("0");
+
+        // With no shape at all, every hour gets an equal share.
+        assertThat(ForecastService.synthesize(day, new BigDecimal("24"), BigDecimal.ZERO, List.of()))
+                .allSatisfy(hour -> assertThat(hour.importKwh()).isEqualByComparingTo("1"));
+    }
+
+    @Test
     void aCachedForecastIsReturnedWithoutRecomputing() {
         var point = point(false);
         var cached = new ForecastService.Forecast(point.meterId(), "MTR-F", "2026-06", TODAY, 9, 30, BigDecimal.TEN,

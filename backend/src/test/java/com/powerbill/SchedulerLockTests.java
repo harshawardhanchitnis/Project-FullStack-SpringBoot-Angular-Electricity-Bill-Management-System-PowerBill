@@ -22,15 +22,20 @@ class SchedulerLockTests extends IntegrationTestSupport {
     void secondInstanceFiringTheSameTickSkipsTheRun() throws Exception {
         // The checkout expiry sweep only touches checkouts past their expiry, as its own five-minute schedule does.
         // Its run at start-up may still hold the lock, so release it first. (ShedLock remembers that the row exists,
-        // so the row is expired rather than deleted.)
-        db.sql("UPDATE shedlock SET lock_until=now() - interval '1 second' WHERE name='payments-expire-checkouts'")
-                .update();
+        // so the row is expired rather than deleted.) ShedLock stores the database's UTC wall clock, while now()
+        // follows the session time zone, so the expiry is set from ShedLock's own locked_at: now() - 1s would extend
+        // the lock by the zone offset wherever the JVM does not run in UTC.
+        db.sql("UPDATE shedlock SET lock_until=locked_at WHERE name='payments-expire-checkouts'").update();
+        var before = db.sql("SELECT locked_at FROM shedlock WHERE name='payments-expire-checkouts'")
+                .query(OffsetDateTime.class).optional();
         Object payments = context.getBean("paymentService");
         Method sweep = ClassUtils.getUserClass(payments).getDeclaredMethod("expireStaleCheckouts");
         sweep.setAccessible(true);
 
         sweep.invoke(payments);
         Lock first = lock("payments-expire-checkouts");
+        // This call really ran and took the lock: a skipped call would have left the old row.
+        before.ifPresent(old -> assertThat(first.lockedAt()).isAfter(old));
         // The run finished in milliseconds, yet the lock is still held, so another instance whose timer fires a moment
         // later finds it taken and skips. Calling through the same proxy stands in for that instance.
         assertThat(Duration.between(first.lockedAt(), first.lockUntil())).isGreaterThanOrEqualTo(Duration.ofMinutes(4));
