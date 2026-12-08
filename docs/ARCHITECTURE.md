@@ -73,7 +73,12 @@ refund. The built-in sandbox signs and posts its events through exactly this pat
 **Forecasts.** The ML service predicts daily consumption bands for the rest of the cycle. The Core API spreads each
 day over the meter's own hourly load shape and prices the result with the tariff engine, so time-of-day and slab
 effects are exact. Model forecasts are cached in Redis per meter and day, concurrent requests share one model call,
-and the Core API falls back to a 14-day run rate within eight seconds if the ML service is unavailable.
+and the Core API falls back to a 14-day run rate within eight seconds if the ML service is unavailable. Below that
+cache, each ML worker process keeps the fitted models of recent meter histories in memory (least recently used first
+out), keyed on the meter, the latest reading day, a digest of the history and the model settings. A request that
+misses the Redis cache (from another Core API instance or after a restart) and reaches a worker that has fitted the
+same history refits nothing; a request for another horizon refits only the backtest. Fit time and the hit and miss
+counts are exported as `gridiq_ml_forecast_fit_*` metrics.
 
 **Copilot.** The Core API assembles a read-only context for the signed-in customer (recent bills with line items,
 receivables, tariff, forecast, time-of-day split, complaints, outages and meter anomalies). The ML service answers
