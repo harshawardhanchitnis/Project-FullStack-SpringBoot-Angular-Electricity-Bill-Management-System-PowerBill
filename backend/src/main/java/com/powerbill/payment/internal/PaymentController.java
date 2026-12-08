@@ -47,16 +47,14 @@ class PaymentController {
     private final PaymentService payments;
     private final SandboxGateway sandbox;
     private final PaymentSettlement settlement;
-    private final PaymentStore store;
     private final AccountDirectory accounts;
     private final AutoPayService autoPay;
 
-    PaymentController(PaymentService payments, SandboxGateway sandbox, PaymentSettlement settlement, PaymentStore store,
+    PaymentController(PaymentService payments, SandboxGateway sandbox, PaymentSettlement settlement,
             AccountDirectory accounts, AutoPayService autoPay) {
         this.payments = payments;
         this.sandbox = sandbox;
         this.settlement = settlement;
-        this.store = store;
         this.accounts = accounts;
         this.autoPay = autoPay;
     }
@@ -97,10 +95,11 @@ class PaymentController {
         return settlement.handle(provider, body, signature);
     }
 
+    /** The customer's payments, newest first, each in the same shape as {@code GET /payments/{id}}. */
     @GetMapping("/payments")
-    PaymentStore.Page history(@AuthenticationPrincipal Jwt jwt, @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "20") int size) {
-        return store.page(self(jwt).id(), null, checkPage(page, size), size);
+    PaymentStore.Page<PaymentService.Payment> history(@AuthenticationPrincipal Jwt jwt,
+            @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size) {
+        return payments.page(self(jwt).id(), null, checkPage(page, size), size);
     }
 
     @GetMapping("/payments/{id}")
@@ -122,13 +121,13 @@ class PaymentController {
     }
 
     @GetMapping("/ops/payments")
-    PaymentStore.Page opsPayments(@RequestParam(required = false) UUID accountId,
+    PaymentStore.Page<PaymentService.Payment> opsPayments(@RequestParam(required = false) UUID accountId,
             @RequestParam(required = false) String status, @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
         if (status != null && !status.matches("INITIATED|PENDING|SUCCEEDED|FAILED|EXPIRED")) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown payment status.");
         }
-        return store.page(accountId, status, checkPage(page, size), size);
+        return payments.page(accountId, status, checkPage(page, size), size);
     }
 
     private static byte[] render(AccountDirectory.Account account, PaymentService.Payment payment) {

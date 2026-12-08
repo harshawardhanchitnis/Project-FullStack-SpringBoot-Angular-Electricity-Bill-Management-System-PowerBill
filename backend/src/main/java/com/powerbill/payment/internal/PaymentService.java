@@ -110,11 +110,27 @@ class PaymentService {
     }
 
     Payment view(PaymentStore.Transaction transaction) {
+        return view(transaction, store.allocations(transaction.id()));
+    }
+
+    /**
+     * A page of payments in the same shape as {@link #view}. The allocations for the whole page are loaded in one
+     * query, so a page costs the same number of statements whatever its size.
+     */
+    PaymentStore.Page<Payment> page(UUID accountId, String status, int page, int size) {
+        var rows = store.page(accountId, status, page, size);
+        var allocations = store.allocations(rows.content().stream().map(PaymentStore.Transaction::id).toList());
+        return new PaymentStore.Page<>(rows.content().stream()
+                .map(row -> view(row, allocations.getOrDefault(row.id(), List.of()))).toList(),
+                rows.page(), rows.size(), rows.totalElements());
+    }
+
+    private static Payment view(PaymentStore.Transaction transaction, List<PaymentStore.Allocation> allocations) {
         return new Payment(transaction.id(), transaction.paymentReference(), transaction.status(),
                 transaction.amount(), transaction.currency(), transaction.paymentMethod(), transaction.gatewayProvider(),
                 transaction.gatewayOrderId(), transaction.gatewayPaymentId(), transaction.webhookVerified(),
                 transaction.failureReason(), transaction.createdAt(), transaction.expiresAt(),
-                transaction.completedAt(), store.allocations(transaction.id()));
+                transaction.completedAt(), allocations);
     }
 
     @Scheduled(fixedDelayString = "${gridiq.payments.expiry-sweep:PT5M}")
