@@ -170,7 +170,7 @@ function dayLabel(iso: string): string {
           <div class="flex items-center justify-between">
             <h2 id="activity-heading" class="h-section">Recent activity</h2>
             <button type="button" class="btn-ghost btn-sm" (click)="copilotHint()">
-              <svg lucideSparkles [size]="14" aria-hidden="true"></svg> Ask Copilot
+              <svg lucideSparkles [size]="14" aria-hidden="true"></svg> Ask the Explainer
             </button>
           </div>
           <ul class="mt-3 space-y-3">

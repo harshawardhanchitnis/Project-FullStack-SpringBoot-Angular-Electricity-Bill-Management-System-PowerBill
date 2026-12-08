@@ -69,7 +69,7 @@ class AiService {
                 history.size()));
         request.put("context", context);
         return ml.post("/ml/v1/copilot/respond", request, correlationId).orElseThrow(() ->
-                new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "The energy assistant is unavailable."));
+                new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "The Energy Explainer is unavailable."));
     }
 
     JsonNode triage(UUID complaintId, String correlationId) {

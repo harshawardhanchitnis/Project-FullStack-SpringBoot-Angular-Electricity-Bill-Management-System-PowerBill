@@ -9,8 +9,9 @@ Start the stack with demo data as described in the [README](../README.md), open 
    slab progress bar, 12 months of usage against billed amounts, the cycle forecast band and the hour-of-day profile
    coloured by tariff window. Point out that the forecast comes from the ML service and is priced by the same tariff
    engine that issues invoices.
-2. Open **Copilot** and ask "Why did my bill change?". Every figure matches the invoice line items. The answer names
-   the deterministic provider; with the optional Ollama profile the wording changes but the numbers cannot.
+2. Open **Explainer** in the top bar and ask "Why did my bill change?". The Energy Explainer builds its answer by rules
+   from the ledger, so every figure matches the invoice line items, and the answer names the deterministic provider.
+   With the optional Ollama profile an LLM rephrases it: the wording changes but the numbers cannot.
 3. Go to **Bills & payments**, open a bill and walk through "How this bill was calculated": slab by slab, the
    time-of-day adjustment, fixed charge, FAC and duty. Download the PDF invoice.
 4. Select two overdue bills and pay them. The late fee is computed on the server. Approve in the sandbox gateway,
@@ -35,4 +36,4 @@ Start the stack with demo data as described in the [README](../README.md), open 
 - Spring Modulith boundaries are verified on every build, and modules talk through events.
 - Issued invoices and ledger entries cannot change; a deferred trigger rejects unbalanced journals.
 - Multi-bill payments settle completely or not at all, idempotency keys make retries safe, and webhooks are signed.
-- The ML service holds no data, falls back within eight seconds, and the copilot rejects ungrounded numbers.
+- The ML service holds no data, falls back within eight seconds, and the Energy Explainer rejects any LLM rephrasing with ungrounded numbers.

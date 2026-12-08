@@ -27,7 +27,7 @@ flowchart LR
     Core --> PG[(PostgreSQL 17 + TimescaleDB)]
     Core --> Redis[(Redis: cache, rate limits, revocations)]
     Core --> Mailpit
-    analytics -->|X-Internal-Api-Key| ML[FastAPI: forecast, anomalies, copilot]
+    analytics -->|X-Internal-Api-Key| ML[FastAPI: forecast, anomalies, Energy Explainer]
 ```
 
 ## Modules
@@ -45,7 +45,7 @@ stores and services in `internal`. `ModularityTests` verifies the declared depen
 | payment | Checkout, idempotency, sandbox gateway, webhooks, receipts | `PaymentEvents` |
 | support | Complaints, SLA sweeps, comments, CSAT, outages | `SupportDirectory`, `SupportEvents` |
 | notification | In-app notifications, SSE streams, email | event listeners only |
-| analytics | Dashboards, forecasts, ML client, copilot context, anomaly scans, budget alerts | `AnalyticsEvents` |
+| analytics | Dashboards, forecasts, ML client, Energy Explainer context, anomaly scans, budget alerts | `AnalyticsEvents` |
 | audit | Append-only audit log | `AuditAction` event |
 
 Cross-module side effects travel as events. Audit entries and notifications use `@ApplicationModuleListener`, so they
@@ -80,10 +80,14 @@ misses the Redis cache (from another Core API instance or after a restart) and r
 same history refits nothing; a request for another horizon refits only the backtest. Fit time and the hit and miss
 counts are exported as `gridiq_ml_forecast_fit_*` metrics.
 
-**Copilot.** The Core API assembles a read-only context for the signed-in customer (recent bills with line items,
-receivables, tariff, forecast, time-of-day split, complaints, outages and meter anomalies). The ML service answers
-deterministically from that context and cites the local tariff guide it retrieved with TF-IDF. An optional LLM may
-rephrase the answer; any rephrasing that contains a number absent from the facts is discarded.
+**Energy Explainer.** A rule-based question answerer, not an LLM application. The Core API assembles a read-only
+context for the signed-in customer (recent bills with line items, receivables, tariff, forecast, time-of-day split,
+complaints, outages and meter anomalies). The ML service matches the question to one of a fixed set of intents by
+weighted keywords, fills that intent's answer template from the context, and cites the help guide it retrieved with
+TF-IDF from six local markdown files. An optional LLM (Ollama, OpenAI or Gemini) may rephrase the answer; any
+rephrasing that contains a number absent from the facts is discarded. The feature was called Energy Copilot until
+December 2026; its API paths (`/ai/copilot/chat`, `/ml/v1/copilot/*`) and configuration keys (`COPILOT_PROVIDER`)
+keep that name for compatibility.
 
 ## Decisions
 
@@ -101,7 +105,7 @@ rephrase the answer; any rephrasing that contains a number absent from the facts
 | Scheduled jobs locked with ShedLock | Billing, overdue marking, auto-pay, checkout expiry, SLA sweeps, anomaly scans and budget alerts take a lock row in PostgreSQL, so each runs on one instance at a time when several Core API instances are deployed. Each lock is also held for a minimum time shorter than the job's interval (five minutes for the daily and monthly jobs, four for the five-minute sweeps), so a second instance firing the same tick a moment later skips it instead of running it again. SSE heartbeats stay per instance. |
 | Cycle forecast band calibrated by backtest | Daily quantiles do not add up to a band for the cycle total. The ML service backtests the same model from 26 weekly origins over the meter's last six months and sets P10 and P90 at the median total plus or minus 1.2816 times the root-mean-square of the backtest's total errors, so errors that persist across days, and any bias, are measured rather than assumed. On 3,600 synthetic forecasts not used to choose the method (independent and AR(1) noise, 160 or 400 days of history, 10 to 29 days ahead) this covered the true total 78-98% of the time, against a nominal 80%: it errs wide when history is long and steady. Summing daily quantiles covered 42-97%, and treating days as independent 12-48%. The backtest replaces the old single 14-day holdout, so a forecast still takes about 1.5 seconds. |
 | Only Nginx may set the client address | Nginx and the Core API share an `edge` network at fixed addresses. Tomcat honours `X-Forwarded-For` only from Nginx's address (`TRUSTED_PROXIES`), so a caller that reaches the API port another way cannot rotate the header to reset rate limits. The fixed backend address also lets Nginx resolve its upstream once at start-up, with no runtime DNS resolver. |
-| Per-user AI rate limits with Bucket4j | Copilot chat, ticket triage and forecasts use token buckets in Redis updated with compare-and-swap, so concurrent requests cannot exceed the limit, and every Core API instance shares the same budget. |
+| Per-user AI rate limits with Bucket4j | Energy Explainer chat, ticket triage and forecasts use token buckets in Redis updated with compare-and-swap, so concurrent requests cannot exceed the limit, and every Core API instance shares the same budget. |
 | Versioned cache keys instead of key scans | Dashboard caches embed per-account and per-area generation counters. Payments, adjustments and outages bump the counter, so stale entries are never read and nothing has to scan Redis. |
 
 ## Differences from the implementation brief
@@ -116,14 +120,14 @@ the reason, so reviewers can tell a deliberate choice from an omission.
 | Spring Data JPA with `ddl-auto: validate` | `JdbcClient` and records, with `spring-boot-starter-jdbc` (the JPA starter was removed) | See Decisions. Flyway owns the schema. |
 | WebSocket (STOMP) or Server-Sent Events | Server-Sent Events | The brief allows either. See Decisions. |
 | OpenTelemetry traces | A correlation ID (`X-Request-Id`) passed from Nginx through the Core API to the ML service, and included in logs and error responses | Distributed traces are not exported. Metrics are covered by Micrometer and the optional Prometheus and Grafana profile. |
-| Copilot retrieval with pgvector or FAISS, and model tool calling | TF-IDF retrieval over six local guides. The Core API assembles a read-only context of the customer's bills, forecast, tariff and anomalies, and the answer is built from it. | The knowledge base is small, and building answers from Core API data keeps every figure exact. An optional LLM rewrite is rejected if it introduces a number that is not in that data. |
+| An energy copilot with pgvector or FAISS retrieval and model tool calling | The Energy Explainer: rule-based answer templates and TF-IDF retrieval over six local guides. The Core API assembles a read-only context of the customer's bills, forecast, tariff and anomalies, and the answer is built from it. | The knowledge base is small, and building answers from Core API data keeps every figure exact. An optional LLM rewrite is rejected if it introduces a number that is not in that data. Renamed from Energy Copilot, because no language model is needed to answer. |
 | `ledger_entries.running_balance` | Double-entry journals (`ledger_journals` and `ledger_entries`) that must balance at commit; statements calculate the running balance when read | A stored running balance would need serialized writes per account and could drift from the journals. |
 | An `AUTO_PAY` payment method with mandate execution | Customers turn auto-pay on or off (`PATCH /consumers/me/auto-pay`). Each issued bill on an enrolled account is paid with method `AUTO_PAY` (migration V7) through the gateway's signed webhook path, with an idempotency key derived from the bill. A daily 06:30 IST sweep, also run on demand with `POST /ops/payments/auto-pay/run`, pays bills that were open before enrolment. | There is no bank mandate registration (e-NACH or UPI AutoPay); the sandbox gateway approves the charge. |
 | Stripe and Razorpay test-mode adapters | A `PaymentGateway` interface, chosen per webhook provider by `PaymentGateways`, with the HMAC-signed sandbox as its only implementation | Running without paid accounts or keys. A Stripe or Razorpay adapter would implement the same interface and webhook verification. |
 | Outage statuses `INVESTIGATING` to `RESOLVED` | Adds `SCHEDULED` (migration V6), the starting status for planned maintenance | "Investigating" describes an unplanned fault, not scheduled work. |
 | ML endpoints `/copilot/respond` (brief) or `/copilot/chat` (roadmap) | `/ml/v1/copilot/respond` and `/ml/v1/copilot/triage` | Follows the brief. Triage serves the support desk assistant. |
 | `@defer` blocks for heavy charts | ECharts loaded through a dynamic import on the first chart render; the confirmation dialog uses `@defer` | Same effect: ECharts, the icon set and the dialog code stay out of the initial bundle (343 kB, 91 kB gzipped). |
-| k6 load test with 100 virtual users and a mixed workload (roadmap) | `K6_PROFILE=mixed`: 100 virtual users on the customer read paths plus forecasts, Copilot chat and the executive overview at fixed arrival rates (p95 of 9 ms, 0% errors over 29,323 requests; summary in `docs/load`); the default smoke profile uses 25 | Payments and ingestion are not in the load mix, because each payment is a real ledger write that would change the demo data. |
+| k6 load test with 100 virtual users and a mixed workload (roadmap) | `K6_PROFILE=mixed`: 100 virtual users on the customer read paths plus forecasts, Energy Explainer chat and the executive overview at fixed arrival rates (p95 of 9 ms, 0% errors over 29,323 requests; summary in `docs/load`); the default smoke profile uses 25 | Payments and ingestion are not in the load mix, because each payment is a real ledger write that would change the demo data. |
 | Regional AT&C loss heatmap | A regional table on the executive overview: metered vs billed energy (a loss proxy), collection efficiency, overdue amounts and open anomalies for the last three billed months | The demo data has no feeder or distribution transformer topology, so technical losses cannot be separated; the proxy measures commercial and data-quality gaps. |
 
 Built from the roadmap in the polish pass: an anonymous peer comparison on the customer dashboard (last 30 days

@@ -5,12 +5,13 @@
 //
 // Profiles (K6_PROFILE):
 //   smoke (default)  25 virtual users on the customer read paths, plus forecasts at a steady rate.
-//   mixed            100 virtual users on the read paths, plus forecasts, Energy Copilot chat and the operations
+//   mixed            100 virtual users on the read paths, plus forecasts, Energy Explainer chat and the operations
 //                    executive overview, each at a fixed arrival rate.
 //
 // Requires a stack started with DEMO_MODE=true. Logins happen once in setup() to stay under the login rate limit.
-// Forecasts (30 a minute) and the Copilot (20 a minute) are rate-limited per user, so those scenarios use fixed
-// arrival rates spread across all 15 demo customers instead of hammering a few accounts.
+// Forecasts (30 a minute) and the Energy Explainer (20 a minute) are rate-limited per user, so those scenarios use
+// fixed arrival rates spread across all 15 demo customers instead of hammering a few accounts. The Energy Explainer
+// scenario and its check keep the earlier name, copilot, so new summaries compare with those in docs/load.
 import http from 'k6/http';
 import { check, fail, sleep } from 'k6';
 
