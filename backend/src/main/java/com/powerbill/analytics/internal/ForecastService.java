@@ -45,7 +45,10 @@ class ForecastService {
         this.cache = cache;
     }
 
-    /** Forecasts are cached per meter and day for 20 minutes; dashboards, the copilot and alerts share them. */
+    /**
+     * Forecasts are cached per meter and day for 20 minutes; dashboards, the Energy Explainer and alerts share them.
+     * Below this cache the ML service keeps fitted models per meter history, so a miss here usually avoids a refit.
+     */
     Forecast forecast(ServicePoint point, LocalDate today, String correlationId) {
         String key = "forecast:" + point.meterId() + ":" + today;
         var cached = cache.read(key, Forecast.class);
@@ -190,20 +193,37 @@ class ForecastService {
         return new Bands(daily, "run-rate (14-day mean)", null, median.subtract(half).max(ZERO), median.add(half));
     }
 
-    private static List<TariffPricing.Interval> synthesize(LocalDate day, BigDecimal importKwh, BigDecimal exportKwh,
+    /**
+     * Spreads one forecast day over 24 hourly intervals in the shape of the meter's usual day, so time-of-day rates
+     * apply. The import shares always add up to one: an hour missing from the shape gets the average of the hours
+     * that are present, and with no usable shape every hour gets 1/24. (Giving each missing hour 1/24 on top of the
+     * present hours' full share priced a day with gaps at up to twice its forecast energy.)
+     */
+    static List<TariffPricing.Interval> synthesize(LocalDate day, BigDecimal importKwh, BigDecimal exportKwh,
             List<MeterUsage.HourlyUsage> shape) {
-        BigDecimal importTotal = shape.stream().map(MeterUsage.HourlyUsage::importKwh).reduce(ZERO, BigDecimal::add);
         BigDecimal exportTotal = shape.stream().map(MeterUsage.HourlyUsage::exportKwh).reduce(ZERO, BigDecimal::add);
         var byHour = new BigDecimal[24][2];
         shape.forEach(hour -> {
             byHour[hour.hour()][0] = hour.importKwh();
             byHour[hour.hour()][1] = hour.exportKwh();
         });
+        BigDecimal importTotal = ZERO;
+        int present = 0;
+        for (var hour : byHour) {
+            if (hour[0] != null) {
+                importTotal = importTotal.add(hour[0]);
+                present++;
+            }
+        }
+        BigDecimal missingHour = present == 0 ? ZERO : importTotal.divide(BigDecimal.valueOf(present), 8,
+                RoundingMode.HALF_UP);
+        BigDecimal importWeight = importTotal.add(missingHour.multiply(BigDecimal.valueOf(24L - present)));
         var intervals = new ArrayList<TariffPricing.Interval>(24);
         for (int hour = 0; hour < 24; hour++) {
-            BigDecimal importShare = importTotal.signum() == 0 || byHour[hour][0] == null
+            BigDecimal importShare = importWeight.signum() == 0
                     ? BigDecimal.ONE.divide(BigDecimal.valueOf(24), 8, RoundingMode.HALF_UP)
-                    : byHour[hour][0].divide(importTotal, 8, RoundingMode.HALF_UP);
+                    : (byHour[hour][0] == null ? missingHour : byHour[hour][0]).divide(importWeight, 8,
+                            RoundingMode.HALF_UP);
             BigDecimal exportShare = exportTotal.signum() == 0 || byHour[hour][1] == null ? ZERO
                     : byHour[hour][1].divide(exportTotal, 8, RoundingMode.HALF_UP);
             Instant start = day.atTime(hour, 0).atZone(INDIA).toInstant();

@@ -195,6 +195,21 @@ class SupportService implements SupportDirectory {
     @SchedulerLock(name = "support-sla-sweep", lockAtMostFor = "PT4M", lockAtLeastFor = "PT4M")
     @Transactional
     public void flagBreaches() {
+        markBreaches();
+    }
+
+    /**
+     * The same sweep without the scheduler lock, for the demo seed. When seeding takes longer than 30 seconds, the
+     * first scheduled run starts before the seed's tickets exist and holds the lock for four minutes; through
+     * {@link #flagBreaches} those overdue tickets would stay unflagged until the next run. Each ticket is still flagged
+     * once, because the update only matches tickets that are not yet breached.
+     */
+    @Transactional
+    void flagBreachesNow() {
+        markBreaches();
+    }
+
+    private void markBreaches() {
         for (var complaint : store.markBreaches()) {
             events.publishEvent(new SupportEvents.SlaBreached(complaint.id(), complaint.ticketNumber(),
                     complaint.priority(), complaint.assignedAgentId()));

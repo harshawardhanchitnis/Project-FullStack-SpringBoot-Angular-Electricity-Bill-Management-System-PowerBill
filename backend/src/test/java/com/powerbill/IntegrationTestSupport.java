@@ -18,29 +18,26 @@ import com.lowagie.text.pdf.parser.PdfTextExtractor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * Shares one set of containers and one Spring context across the integration suites. The containers start once
- * per JVM and Testcontainers removes them when the test run ends.
+ * Shares one set of containers and one Spring context across the integration suites. The containers (PostgreSQL
+ * from {@link TestDatabase}, Redis and Mailpit) start once per JVM and Testcontainers removes them when the test run
+ * ends.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("dev")
+@Import(StatementRecorder.class)
 abstract class IntegrationTestSupport {
-
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer(DockerImageName
-            .parse("timescale/timescaledb:latest-pg17"
-                    + "@sha256:2f5e6969faa5cd7f4b075d65f124e30dc50d456b7b807e5c1acd9d51ba7df51c")
-            .asCompatibleSubstituteFor("postgres"));
 
     static final GenericContainer<?> REDIS = new GenericContainer<>(DockerImageName
             .parse("redis:7.2-alpine@sha256:2f66de68111e64c3927859f158f8e666066dae2b97d9f82770a6f37a5aa1c335"))
@@ -55,7 +52,6 @@ abstract class IntegrationTestSupport {
     private static final Pattern MAIL_TOKEN = Pattern.compile("#token=([A-Za-z0-9_-]{43})");
 
     static {
-        POSTGRES.start();
         REDIS.start();
         MAIL.start();
     }
@@ -69,9 +65,7 @@ abstract class IntegrationTestSupport {
         config.add("gridiq.demo.password", () -> DEMO_PASSWORD);
         config.add("gridiq.ml.enabled", () -> false);
         config.add("management.server.port", () -> 0);
-        config.add("spring.datasource.url", () -> POSTGRES.getJdbcUrl() + "&currentSchema=gridiq,public");
-        config.add("spring.datasource.username", POSTGRES::getUsername);
-        config.add("spring.datasource.password", POSTGRES::getPassword);
+        TestDatabase.register(config);
         config.add("spring.data.redis.host", REDIS::getHost);
         config.add("spring.data.redis.port", () -> REDIS.getMappedPort(6379));
         config.add("spring.mail.host", MAIL::getHost);
@@ -146,7 +140,7 @@ abstract class IntegrationTestSupport {
             Map<String, String> headers) throws Exception {
         var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/v1" + path))
                 .timeout(Duration.ofSeconds(30)).header("X-Request-Id", "phase2-integration");
-        headers.forEach(request::header);
+        headers.forEach(request::setHeader); // a header passed in replaces the default, such as X-Request-Id
         if (bearer != null) {
             request.header("Authorization", "Bearer " + bearer);
         }

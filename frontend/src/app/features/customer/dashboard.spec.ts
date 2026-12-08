@@ -256,7 +256,7 @@ describe('CustomerDashboard', () => {
     expect((fixture.nativeElement as HTMLElement).textContent).toContain('Your dashboard could not be loaded.');
   });
 
-  it('greets by the time of day and opens the Copilot', async () => {
+  it('greets by the time of day and opens the Energy Explainer', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date(2026, 10, 20, 15, 0));
     await render(overview());

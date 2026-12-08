@@ -1,4 +1,4 @@
-FROM node:22-alpine AS build
+FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS build
 WORKDIR /opt/gridiq
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund

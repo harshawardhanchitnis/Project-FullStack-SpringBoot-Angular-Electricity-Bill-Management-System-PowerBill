@@ -196,6 +196,11 @@ class ConsumerService implements MeterDirectory, AccountDirectory {
     ConsumerStore.Account autoPay(ConsumerStore.Account account, ConsumerRequests.AutoPay input, Actor actor,
             RequestContext request) {
         if (!store.autoPay(account.id(), input.enabled(), input.version())) {
+            ConsumerStore.Account current = account(account.id());
+            if (input.enabled() && !current.status().equals("ACTIVE")) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "Auto-pay can only be turned on while the account is active.");
+            }
             throw new ResponseStatusException(HttpStatus.CONFLICT, "The account changed. Reload it and try again.");
         }
         audit("AUTO_PAY_CHANGED", "CONSUMER", account.id(), actor, request, Map.of("enabled", input.enabled()));

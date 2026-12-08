@@ -6,7 +6,9 @@ correlation ID. With the development profile, Swagger UI is available inside the
 `/swagger-ui.html` on the Core API; Nginx does not expose it.
 
 Send `Authorization: Bearer <accessToken>` on protected requests. Lists accept `page` and `size` (at most 100) and
-return `{content, page, size, totalElements}`.
+return `{content, page, size, totalElements}`, except the operations bill list, which pages with a cursor (see
+Billing). Meter readings are not paged: each request asks for a time window, at most 370 days for customers and seven
+days for staff.
 
 ## Identity
 
@@ -60,7 +62,8 @@ return `{content, page, size, totalElements}`.
 | --- | --- | --- |
 | `GET /bills?status&meterId&year` | Customer | `status` accepts a bill status, `OPEN` (anything unpaid) or `SETTLED` |
 | `GET /bills/summary`, `GET /bills/{id}`, `GET /bills/{id}/pdf` | Customer | Receivables, itemized detail with notes, and the PDF invoice |
-| `GET /ops/bills?accountId&status&year&month&q`, `GET /ops/bills/{id}`, `GET /ops/bills/{id}/pdf` | Billing, support, admin | Bill explorer |
+| `GET /ops/bills?accountId&status&year&month&q&size&cursor` | Billing, support, admin | Bill explorer, newest billing period first. Returns `{content, size, next}` with no total count; send `next` as `cursor` to get the following page, and `next` is null on the last page. A cursor only works with the filters it was made for: an edited cursor, or one sent with other filters, returns 400. **Deprecated:** sending `page` instead returns the old offset page `{content, page, size, totalElements}`; it will be removed in the next release |
+| `GET /ops/bills/{id}`, `GET /ops/bills/{id}/pdf` | Billing, support, admin | One bill, or its PDF |
 | `POST /ops/bills/generate` | Billing, admin | `{meterId, year, month}` for a completed month |
 | `POST /ops/bills/runs`, `GET /ops/bills/runs` | Billing, admin | `{year, month, dryRun}`. Real runs need an `Idempotency-Key` UUID header; repeating it returns the same run |
 | `POST /ops/bills/{id}/adjustments` | Billing, admin | `{noteType: CREDIT\|DEBIT, amount, reason}` |
@@ -72,8 +75,8 @@ return `{content, page, size, totalElements}`.
 | `POST /payments/checkout` | Customer | `{billIds, paymentMethod: UPI\|CREDIT_CARD\|DEBIT_CARD\|NET_BANKING}` (`AUTO_PAY` is reserved for mandate charges) with an `Idempotency-Key` UUID header. Returns 201, or 200 for a replay; 409 if a bill already has an open checkout; 422 if the key was used for a different request |
 | `POST /payments/sandbox/{id}/confirm` | Customer | `{outcome: SUCCEEDED\|FAILED}`. The sandbox signs a gateway event and posts it to the webhook handler. Development profile only (`PAYMENT_SANDBOX_ENABLED`); otherwise 404, and checkout answers 503 because no gateway is configured |
 | `POST /webhooks/payments/{provider}` | Gateway | Requires `X-GridIQ-Signature: t=<unix>,v1=<hex HMAC-SHA256 of "t.body">` within five minutes |
-| `GET /payments`, `GET /payments/{id}`, `GET /payments/{id}/receipt/pdf` | Customer | History, allocations and receipts |
-| `GET /ops/payments?status&accountId` | Billing, admin | Payment ledger |
+| `GET /payments`, `GET /payments/{id}`, `GET /payments/{id}/receipt/pdf` | Customer | History (newest first), one payment and its receipt. List items have the same shape as `GET /payments/{id}`, `allocations` included |
+| `GET /ops/payments?status&accountId` | Billing, admin | Payment ledger, newest first, in the same shape as `GET /payments/{id}` |
 | `POST /ops/payments/auto-pay/run` | Billing, admin | Runs the auto-pay sweep now and returns `{settledBills}`. Each bill's idempotency key is derived from its ID, so it can never be charged twice |
 
 ## Support, outages and notifications
@@ -94,7 +97,7 @@ return `{content, page, size, totalElements}`.
 | --- | --- | --- |
 | `GET /analytics/consumer/overview?meterId` | Customer | Cycle usage, slab position, 12-month history, hourly profile, time-of-day split, receivables, outages and `peers`: the last 30 days against the median and quartiles of meters with the same connection type and load band (null when fewer than four peers) |
 | `GET /ai/forecast/{meterId}` | Customer | P10/P50/P90 energy and bill for the cycle, net days to the next slab after any solar credit, model name and `source` (`ml` or `fallback`). 30 requests a minute per user |
-| `POST /ai/copilot/chat` | Customer | `{message, meterId?, history?}`. 20 requests a minute per user, shared with triage; over the limit returns 429 with `Retry-After` |
+| `POST /ai/copilot/chat` | Customer | The Energy Explainer (the path keeps its earlier Copilot name): a rule-based answer built from the customer's own data, with citations, suggestions and `providerUsed` (an optional LLM only rephrases). `{message, meterId?, history?}`. 20 requests a minute per user, shared with triage; over the limit returns 429 with `Retry-After` |
 | `GET /ops/analytics/executive` | Staff | Revenue, collection efficiency, aging, slab mix, anomalies, SLA statistics (compliance is tickets resolved within SLA in the last 90 days over those resolved plus open tickets already breached) and `regions` (metered vs billed kWh as a loss proxy, collection efficiency, overdue amount and open anomalies per region for the last three billed months) |
 | `POST /ops/ai/complaints/{id}/triage` | Support, field, admin | Summary, likely cause, evidence, next steps, a suggested priority and reply, and `providerUsed` |
 | `GET /ops/audit?q` | Super admin | Audit trail filtered by action, entity or correlation ID. Entries include `actorName`, `actorEmail` and the recorded `afterState` |
@@ -102,4 +105,5 @@ return `{content, page, size, totalElements}`.
 ## Internal ML service
 
 Reachable only on the Compose network with `X-Internal-Api-Key`: `POST /ml/v1/forecast`, `POST /ml/v1/anomalies/detect`,
-`POST /ml/v1/copilot/respond` and `POST /ml/v1/copilot/triage`, plus `GET /health` and `GET /metrics`.
+`POST /ml/v1/copilot/respond` (the Energy Explainer) and `POST /ml/v1/copilot/triage`, plus `GET /health` and
+`GET /metrics` (Prometheus, including forecast fit time and model cache hits and misses).

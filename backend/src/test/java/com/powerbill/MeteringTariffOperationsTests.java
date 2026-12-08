@@ -210,7 +210,7 @@ class MeteringTariffOperationsTests extends IntegrationTestSupport {
         var response = call("POST", "/ai/copilot/chat", Map.of("message", "Why is my bill high?"),
                 demoToken("customer14"), null);
         assertThat(response.statusCode()).isEqualTo(503);
-        assertThat(json(response).path("detail").asText()).contains("assistant is unavailable");
+        assertThat(json(response).path("detail").asText()).contains("Energy Explainer is unavailable");
     }
 
     private ZonedDateTime at(int day, int hour) {

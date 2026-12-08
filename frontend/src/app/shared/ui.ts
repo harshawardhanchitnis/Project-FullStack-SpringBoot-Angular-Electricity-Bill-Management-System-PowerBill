@@ -242,4 +242,34 @@ export class Pager {
   protected readonly to = computed(() => Math.min(this.total(), (this.page() + 1) * this.size()));
 }
 
-export const UI = [StatusBadge, KpiCard, EmptyState, ErrorBanner, Dialog, Pager] as const;
+/** Previous and Next for keyset pages, which have no total count: the server only says whether more follow. */
+@Component({
+  selector: 'app-cursor-pager',
+  template: `
+    @if (page() > 0 || hasNext()) {
+      <nav class="flex items-center justify-between gap-3 px-1 py-3 text-sm text-muted" aria-label="Pagination">
+        <span class="num">{{ from() }}–{{ to() }}</span>
+        <div class="flex gap-2">
+          <button type="button" class="btn-secondary btn-sm" [disabled]="page() === 0" (click)="pageChange.emit(page() - 1)">
+            Previous
+          </button>
+          <button type="button" class="btn-secondary btn-sm" [disabled]="!hasNext()" (click)="pageChange.emit(page() + 1)">
+            Next
+          </button>
+        </div>
+      </nav>
+    }
+  `,
+})
+export class CursorPager {
+  readonly page = input(0);
+  readonly size = input(20);
+  /** Rows on the current page. */
+  readonly count = input(0);
+  readonly hasNext = input(false);
+  readonly pageChange = output<number>();
+  protected readonly from = computed(() => Math.min(this.page() * this.size() + 1, this.to()));
+  protected readonly to = computed(() => this.page() * this.size() + this.count());
+}
+
+export const UI = [StatusBadge, KpiCard, EmptyState, ErrorBanner, Dialog, Pager, CursorPager] as const;

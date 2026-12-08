@@ -206,11 +206,12 @@ class ConsumerStore {
     }
 
     /** Changes the auto-pay mandate if the account is still at the version the customer saw. */
+    /** Turning auto-pay on needs an active account; turning it off is always allowed. */
     boolean autoPay(UUID id, boolean enabled, long version) {
         return db.sql("""
                 UPDATE consumer_accounts SET auto_pay_enabled=?, version=version+1, updated_at=now()
-                WHERE id=? AND version=?
-                """).params(enabled, id, version).update() == 1;
+                WHERE id=? AND version=? AND (NOT ? OR status='ACTIVE')
+                """).params(enabled, id, version, enabled).update() == 1;
     }
 
     boolean autoPayEnabled(UUID id) {

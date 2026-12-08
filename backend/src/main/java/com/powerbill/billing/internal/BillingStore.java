@@ -1,6 +1,7 @@
 package com.powerbill.billing.internal;
 
 import java.math.BigDecimal;
+import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -92,20 +93,46 @@ class BillingStore {
                 .params(accountId, limit).query(BillRow.class).list();
     }
 
+    private static final String SEARCH_FILTER = """
+             WHERE (CAST(:account AS uuid) IS NULL OR b.consumer_account_id=:account)
+               AND (CAST(:meter AS uuid) IS NULL OR b.meter_id=:meter)
+               AND (CAST(:status AS text) IS NULL OR b.status=:status
+                    OR (:status='OPEN' AND b.status IN ('ISSUED','PARTIALLY_PAID','OVERDUE','DISPUTED'))
+                    OR (:status='SETTLED' AND b.status IN ('PAID','VOID')))
+               AND (CAST(:year AS integer) IS NULL OR b.billing_year=:year)
+               AND (CAST(:month AS integer) IS NULL OR b.billing_month=:month)
+               AND (:query='' OR strpos(lower(b.bill_number),:query)>0)
+            """;
+
+    /** Newest billing period first; the same order as bills_period_keyset_idx. */
+    private static final String LIST_ORDER =
+            " ORDER BY b.billing_year DESC,b.billing_month DESC,b.issued_at DESC,b.id DESC";
+
+    /**
+     * Up to {@code limit} bills that come after {@code after} in the list order (from the start when it is null).
+     * The position is a row comparison on the index columns, so a later page costs the same as the first one.
+     */
+    List<BillRow> after(UUID accountId, String status, Integer year, Integer month, String query,
+            BillCursors.Position after, int limit) {
+        String keyset = after == null ? "" : """
+                   AND (b.billing_year,b.billing_month,b.issued_at,b.id) < (:afterYear,:afterMonth,:afterIssued,:afterId)
+                """;
+        var statement = db.sql(BILL + SEARCH_FILTER + keyset + LIST_ORDER + " LIMIT :limit")
+                .param("account", accountId, Types.OTHER).param("meter", null, Types.OTHER)
+                .param("status", status, Types.VARCHAR).param("year", year, Types.INTEGER)
+                .param("month", month, Types.INTEGER).param("query", query).param("limit", limit);
+        if (after != null) {
+            statement = statement.param("afterYear", after.year()).param("afterMonth", after.month())
+                    .param("afterIssued", Timestamp.from(after.issuedAt())).param("afterId", after.id());
+        }
+        return statement.query(BillRow.class).list();
+    }
+
+    /** Offset paging with a total count. Customers' bill lists still use it; for staff it is deprecated. */
     Page search(UUID accountId, UUID meterId, String status, Integer year, Integer month, String query,
             int page, int size) {
-        String filter = """
-                 WHERE (CAST(:account AS uuid) IS NULL OR b.consumer_account_id=:account)
-                   AND (CAST(:meter AS uuid) IS NULL OR b.meter_id=:meter)
-                   AND (CAST(:status AS text) IS NULL OR b.status=:status
-                        OR (:status='OPEN' AND b.status IN ('ISSUED','PARTIALLY_PAID','OVERDUE','DISPUTED'))
-                        OR (:status='SETTLED' AND b.status IN ('PAID','VOID')))
-                   AND (CAST(:year AS integer) IS NULL OR b.billing_year=:year)
-                   AND (CAST(:month AS integer) IS NULL OR b.billing_month=:month)
-                   AND (:query='' OR strpos(lower(b.bill_number),:query)>0)
-                """;
-        var rows = db.sql(BILL + filter + " ORDER BY b.billing_year DESC,b.billing_month DESC,b.issued_at DESC,b.id"
-                        + " LIMIT :size OFFSET :offset")
+        String filter = SEARCH_FILTER;
+        var rows = db.sql(BILL + filter + LIST_ORDER + " LIMIT :size OFFSET :offset")
                 .param("account", accountId, Types.OTHER).param("meter", meterId, Types.OTHER)
                 .param("status", status, Types.VARCHAR).param("year", year, Types.INTEGER)
                 .param("month", month, Types.INTEGER).param("query", query).param("size", size)

@@ -18,4 +18,15 @@ class ApiExceptionHandlerTests {
         assertThat(logged.getStackTrace()).isEqualTo(error.getStackTrace());
         assertThat(logged.getCause().getStackTrace()).isEqualTo(cause.getStackTrace());
     }
+
+    @Test
+    void stripsLineBreaksAndControlCharactersFromLoggedValues() {
+        assertThat(ApiExceptionHandler.forLog("/api/v1/bills\r\nINFO forged entry\t\u0007"))
+                .isEqualTo("/api/v1/bills__INFO forged entry__");
+        assertThat(ApiExceptionHandler.forLog("/api/v1/consumers/é ₹ 42?q=a%0A"))
+                .isEqualTo("/api/v1/consumers/é ₹ 42?q=a%0A");
+        assertThat(ApiExceptionHandler.forLog(null)).isNull();
+        Throwable logged = ApiExceptionHandler.redacted(new IllegalArgumentException("bad\ninput"), 0);
+        assertThat(logged.getMessage()).isEqualTo("java.lang.IllegalArgumentException: bad_input");
+    }
 }
