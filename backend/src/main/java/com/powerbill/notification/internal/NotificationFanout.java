@@ -40,9 +40,9 @@ class NotificationFanout {
         this.stream = stream;
     }
 
-    record Message(UUID userId, NotificationStore.Notification notification, int unread) {}
+    record Message(UUID userId, NotificationView notification, int unread) {}
 
-    void publish(UUID user, NotificationStore.Notification notification, int unread) {
+    void publish(UUID user, NotificationView notification, int unread) {
         try {
             redis.convertAndSend(CHANNEL, json.writeValueAsString(new Message(user, notification, unread)));
         } catch (DataAccessException | JacksonException error) {

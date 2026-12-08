@@ -35,7 +35,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.util.HtmlUtils;
-import tools.jackson.databind.ObjectMapper;
 
 /** Turns domain events into in-app notifications, live SSE pushes and transactional emails. */
 @Service
@@ -44,26 +43,24 @@ class NotificationService {
     private static final ZoneId INDIA = ZoneId.of("Asia/Kolkata");
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH);
     private static final DateTimeFormatter PERIOD = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH);
-    private final NotificationStore store;
+    private final NotificationInbox inbox;
     private final NotificationFanout stream;
     private final AccountDirectory accounts;
     private final StaffDirectory staff;
     private final UserDirectory users;
     private final JavaMailSender mail;
-    private final ObjectMapper json;
     private final String from;
     private final String appUrl;
 
-    NotificationService(NotificationStore store, NotificationFanout stream, AccountDirectory accounts,
-            StaffDirectory staff, UserDirectory users, JavaMailSender mail, ObjectMapper json,
+    NotificationService(NotificationInbox inbox, NotificationFanout stream, AccountDirectory accounts,
+            StaffDirectory staff, UserDirectory users, JavaMailSender mail,
             @Value("${gridiq.auth.mail-from}") String from, @Value("${gridiq.auth.frontend-url}") String appUrl) {
-        this.store = store;
+        this.inbox = inbox;
         this.stream = stream;
         this.accounts = accounts;
         this.staff = staff;
         this.users = users;
         this.mail = mail;
-        this.json = json;
         this.from = from;
         this.appUrl = appUrl.replaceAll("/+$", "");
     }
@@ -191,9 +188,14 @@ class NotificationService {
         if (user == null) {
             return false;
         }
-        var created = store.insert(user, "IN_APP", category, truncate(title, 160), truncate(message, 1000), link,
-                json.writeValueAsString(metadata), truncate(dedupeKey, 120));
-        created.ifPresent(notification -> afterCommit(() -> stream.publish(user, notification, store.unread(user))));
+        var created = inbox.add(user, category, truncate(title, 160), truncate(message, 1000), link, metadata,
+                truncate(dedupeKey, 120));
+        created.ifPresent(notification -> {
+            // Counted inside the listener's transaction, which already includes the new row, so the push after commit
+            // does not query through a transaction that has finished.
+            int unread = inbox.unread(user);
+            afterCommit(() -> stream.publish(user, notification, unread));
+        });
         return created.isPresent();
     }
 
