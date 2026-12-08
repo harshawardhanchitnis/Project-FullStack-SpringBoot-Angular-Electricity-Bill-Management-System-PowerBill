@@ -9,6 +9,10 @@
 //                    executive overview, each at a fixed arrival rate.
 //
 // Requires a stack started with DEMO_MODE=true. Logins happen once in setup() to stay under the login rate limit.
+// setup() also asks for each demo meter's forecast once, one meter at a time, before anything is measured. A fresh
+// stack fits a meter's forecast models on its first forecast, which takes seconds, and the Core API waits 8 seconds
+// before answering with the run-rate fallback, so fifteen first fits at once would time the start-up rather than
+// serving. Those warm-up requests are tagged kind:warmup and fall outside the forecast threshold.
 // Forecasts (30 a minute) and the Energy Explainer (20 a minute) are rate-limited per user, so those scenarios use
 // fixed arrival rates spread across all 15 demo customers instead of hammering a few accounts. The Energy Explainer
 // scenario and its check keep the earlier name, copilot, so new summaries compare with those in docs/load.
@@ -63,6 +67,7 @@ if (MIXED) {
 
 export const options = {
   scenarios,
+  setupTimeout: '300s',
   thresholds: {
     http_req_failed: ['rate<0.01'],
     'http_req_duration{kind:read}': ['p(95)<250'],
@@ -97,6 +102,10 @@ export function setup() {
     const meters = json(http.get(`${BASE_URL}/api/v1/consumers/me/meters`,
       { headers: { Authorization: `Bearer ${token}` } }));
     return { token, meterId: meters[0].id };
+  });
+  customers.forEach(({ token, meterId }) => {
+    http.get(`${BASE_URL}/api/v1/ai/forecast/${meterId}`,
+      { headers: { Authorization: `Bearer ${token}` }, tags: { kind: 'warmup' }, timeout: '30s' });
   });
   return { customers, staff: MIXED ? login('billing@demo.powerbill.invalid') : null };
 }
