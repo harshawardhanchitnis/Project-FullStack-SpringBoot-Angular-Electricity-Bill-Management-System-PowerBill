@@ -53,6 +53,7 @@ class BillingControllerSliceTests {
     @MockitoBean BillingStore store;
     @MockitoBean AccountDirectory accounts;
     @MockitoBean InvoicePdf invoices;
+    @MockitoBean BillCursors cursors;
 
     // ----- Customer -----
 
