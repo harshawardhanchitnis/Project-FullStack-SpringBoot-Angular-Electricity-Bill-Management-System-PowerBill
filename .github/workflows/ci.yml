@@ -29,6 +29,26 @@ jobs:
           cache: maven
           cache-dependency-path: backend/pom.xml
       - run: ./mvnw -B verify
+      - name: Coverage summary
+        if: success() || failure()
+        run: |
+          report=target/site/jacoco/jacoco.csv
+          [ -f "$report" ] || { echo "No JaCoCo report to summarise."; exit 0; }
+          awk -F, 'NR > 1 { bm += $6; bc += $7; lm += $8; lc += $9 }
+            END { printf "Core API coverage: %.1f%% of lines, %.1f%% of branches\n", 100 * lc / (lm + lc), 100 * bc / (bm + bc) }' \
+            "$report" | tee -a "$GITHUB_STEP_SUMMARY"
+      # The image scan only sees the jars that ship; this lists every Maven dependency, test scope included, as an SBOM
+      # and fails on fixable high or critical CVEs, like pip-audit and npm audit do for the other two services.
+      - run: ./mvnw -B -ntp org.cyclonedx:cyclonedx-maven-plugin:2.9.3:makeBom -DoutputFormat=json -DoutputName=bom -DincludeTestScope=true
+      - uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        with:
+          scan-type: sbom
+          scan-ref: backend/target/bom.json
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          trivyignores: .trivyignore.yaml
+          exit-code: "1"
 
   ml-service:
     runs-on: ubuntu-latest
@@ -44,7 +64,7 @@ jobs:
           cache-dependency-path: ml-service/pyproject.toml
       - run: pip install -e '.[dev]' pip-audit
       - run: ruff check .
-      - run: pytest
+      - run: pytest --cov=app
       - run: pip-audit --skip-editable
 
   frontend:
