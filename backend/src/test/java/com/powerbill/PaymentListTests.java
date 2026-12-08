@@ -45,7 +45,8 @@ class PaymentListTests extends IntegrationTestSupport {
 
     @Test
     void listsEachPaymentExactlyAsTheSinglePaymentEndpointShowsIt() throws Exception {
-        String customer = demoToken("customer03");
+        // Not customer03: IdentityFlowTests locks that sign-in for a minute to test the login limit.
+        String customer = demoToken("customer07");
         String billing = demoToken("billing");
         // A checkout for two bills puts a payment with several allocations on the page, so their order is compared too.
         var open = new ArrayList<String>();
@@ -54,7 +55,7 @@ class PaymentListTests extends IntegrationTestSupport {
                 open.add(bill.path("id").asText());
             }
         }
-        assertThat(open.size()).withFailMessage("customer03 needs two open bills").isGreaterThanOrEqualTo(2);
+        assertThat(open.size()).withFailMessage("customer07 needs two open bills").isGreaterThanOrEqualTo(2);
         var checkout = call("POST", "/payments/checkout", Map.of("billIds", open.subList(0, 2), "paymentMethod", "UPI"),
                 customer, null, Map.of("Idempotency-Key", UUID.randomUUID().toString()));
         assertThat(checkout.statusCode()).withFailMessage(checkout.body()).isEqualTo(201);
