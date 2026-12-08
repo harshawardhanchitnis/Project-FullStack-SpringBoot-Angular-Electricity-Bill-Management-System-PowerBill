@@ -16,8 +16,17 @@ spring:
       password: ${REDIS_PASSWORD:${redis-password:}}
       connect-timeout: 2s
       timeout: 2s
+      # Redis holds caches, rate limits and pub/sub only; Spring Data repositories are JPA (the notification module).
+      repositories:
+        enabled: false
   flyway:
     default-schema: gridiq
+  jpa:
+    # Only the notification module maps entities. Flyway owns the schema; Hibernate checks the mapping against it at
+    # startup and never changes it. No session stays open while a response is written.
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
   mail:
     host: ${SMTP_HOST:localhost}
     port: ${SMTP_PORT:1025}

@@ -109,7 +109,7 @@ class DemoSupport implements ApplicationRunner {
         support.declare(new SupportController.NewOutage("Mumbai", "Mumbai", List.of("400001"),
                 "Planned transformer maintenance", "Supply will be interrupted for scheduled maintenance.",
                 "PLANNED", now.plus(Duration.ofHours(30))), agent, "SUPPORT_AGENT", SEED);
-        support.flagBreaches();
+        support.flagBreachesNow();
     }
 
     private SupportStore.Complaint ticket(Map<String, AccountDirectory.Account> demo, String index, String type,

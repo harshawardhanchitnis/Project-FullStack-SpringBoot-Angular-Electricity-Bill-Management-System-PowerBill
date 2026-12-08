@@ -41,7 +41,7 @@ class NotificationStream {
         return emitter;
     }
 
-    void push(UUID user, NotificationStore.Notification notification, int unread) {
+    void push(UUID user, NotificationView notification, int unread) {
         var userStreams = streams.get(user);
         if (userStreams == null) {
             return;
