@@ -139,7 +139,7 @@ class AiServiceGroundingTests {
         when(ml.post(any(), any(), any())).thenReturn(Optional.empty());
 
         assertStatus(() -> ai.chat(account, point, "Hello", null, "corr"), HttpStatus.SERVICE_UNAVAILABLE,
-                "The energy assistant is unavailable.");
+                "The Energy Explainer is unavailable.");
         assertThat((List<?>) sentTo("/ml/v1/copilot/respond").get("history")).isEmpty();
     }
 
