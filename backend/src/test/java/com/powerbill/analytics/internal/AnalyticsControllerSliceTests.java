@@ -152,12 +152,12 @@ class AnalyticsControllerSliceTests {
     void anUnavailableAssistantAnswers503() throws Exception {
         signedIn();
         when(ai.chat(any(), any(), anyString(), any(), any()))
-                .thenThrow(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "The energy assistant is unavailable."));
+                .thenThrow(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "The Energy Explainer is unavailable."));
 
         mvc.perform(chat("{\"message\":\"Hello\"}"))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.status").value(503))
-                .andExpect(jsonPath("$.detail").value("The energy assistant is unavailable."));
+                .andExpect(jsonPath("$.detail").value("The Energy Explainer is unavailable."));
     }
 
     @Test
