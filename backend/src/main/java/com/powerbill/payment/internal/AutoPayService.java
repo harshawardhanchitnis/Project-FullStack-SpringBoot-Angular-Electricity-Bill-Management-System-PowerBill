@@ -115,13 +115,14 @@ class AutoPayService {
         try {
             return Boolean.TRUE.equals(perBill.execute(status -> {
                 Instant now = Instant.now();
-                var checkout = payments.checkout(account.get(), account.get().userId(), List.of(billId), "AUTO_PAY",
-                        key, PaymentSettlement.today(), now, SYSTEM);
-                if (checkout.replayed() || !checkout.payment().status().equals("INITIATED")) {
+                var checkout = payments.checkout(account.get(), account.get().userId(), List.of(billId),
+                        PaymentMethod.AUTO_PAY, key, PaymentSettlement.today(), now, SYSTEM);
+                if (checkout.replayed() || checkout.payment().status() != PaymentStatus.INITIATED) {
                     return false; // this bill was already charged under its mandate key
                 }
-                var payment = sandbox.confirm(accountId, checkout.payment().id(), "SUCCEEDED", now);
-                return payment.status().equals("SUCCEEDED");
+                var payment = sandbox.confirm(accountId, checkout.payment().id(), SandboxGateway.Outcome.SUCCEEDED,
+                        now);
+                return payment.status() == PaymentStatus.SUCCEEDED;
             }));
         } catch (RuntimeException skipped) {
             // A payment in progress, a gateway decline or a database error: nothing was committed for this bill, and
