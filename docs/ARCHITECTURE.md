@@ -51,6 +51,35 @@ stores and services in `internal`. `ModularityTests` verifies the declared depen
 Cross-module side effects travel as events. Audit entries and notifications use `@ApplicationModuleListener`, so they
 run after the business transaction commits and are recorded in the JDBC event publication registry.
 
+## Persistence
+
+Flyway owns the schema. The notification module uses Spring Data JPA; every other module uses `JdbcClient` and records.
+The split is deliberate.
+
+**Notification (JPA).** The `Notification` entity maps the `notifications` table, which only this module uses, and
+`NotificationRepository` holds its queries: the inbox (JPQL with a `Limit`), the unread count (a derived query), and
+read-all (a bulk JPQL update). Marking one notification read loads the entity and changes it, and dirty checking
+writes the update. Transactions are declared on the `NotificationInbox` service, which joins an event listener's own
+transaction. Hibernate checks the mapping against the Flyway schema at startup (`ddl-auto: validate`) and never
+changes it, and `open-in-view` is off. The recipient is kept as a user ID, not
+an association, because users belong to the identity module. One statement stays native SQL: the insert uses
+`ON CONFLICT DO NOTHING` on `(user_id, dedupe_key)`, so an event delivered twice cannot create a second notification or
+fail the listener's transaction on the unique constraint. The table has no version column, so there is no `@Version`:
+the only update sets the read flag to true, and concurrent requests cannot lose it.
+
+**Everything else (JdbcClient).** Billing, payment, support and identity lock rows with `FOR UPDATE`, and several
+modules use conditional updates and `UPDATE ... RETURNING`. Metering relies on TimescaleDB: hypertables, continuous
+aggregates and `time_bucket`. Bulk work is one set-based statement, such as the AMI simulator's `INSERT ... SELECT`
+over `generate_series` for a meter's hourly readings, and reports use `FILTER` aggregates and window functions.
+Written as SQL, each of these stays visible in review, and records map rows with no lazy loading or persistence
+context.
+
+Both styles share one transaction. With JPA present, Spring Boot's transaction manager is a `JpaTransactionManager`,
+which hands its JDBC connection to `JdbcClient` and `JdbcTemplate` on the same data source. `@Transactional` services,
+`TransactionTemplate` and the Spring Modulith event publication registry therefore work as before.
+`NotificationRepositoryTests` (`@DataJpaTest` on the TimescaleDB image) checks the queries, the dedupe insert and the
+shared transaction.
+
 ## Key flows
 
 **Billing.** A run takes each active meter, reads the month's validated hourly intervals (flagged hours are excluded,
@@ -86,7 +115,7 @@ rephrase the answer; any rephrasing that contains a number absent from the facts
 | --- | --- |
 | Modular monolith instead of microservices | Multi-bill payments, ledger journals and invoices need one ACID transaction. Spring Modulith keeps boundaries enforceable and lets modules be extracted later. |
 | Separate Python ML service | scikit-learn and the LLM adapters belong in Python. The service holds no data and needs no database access. |
-| JdbcClient over JPA entities | Financial queries, row locks and TimescaleDB functions are explicit SQL. Records map rows without lazy-loading surprises. |
+| JdbcClient over JPA entities, except for notifications | Financial queries, row locks and TimescaleDB functions are explicit SQL. Records map rows without lazy-loading surprises. The notification module uses Spring Data JPA (see Persistence). |
 | TimescaleDB for readings | Hypertables and continuous aggregates keep daily and hour-of-day rollups fast as interval data grows. |
 | Access token in memory, refresh token in an HttpOnly cookie | Nothing sensitive is stored in `localStorage`; refresh rotation detects token reuse and revokes the session family. |
 | Fetch-based Server-Sent Events | The stream carries the bearer token in a header rather than a URL. Persisted notifications remain the source of truth after reconnects. |
@@ -108,7 +137,7 @@ the reason, so reviewers can tell a deliberate choice from an omission.
 | --- | --- | --- |
 | PrimeNG components | Tailwind CSS v4 with GridIQ's own components: a dialog and side drawer with a focus trap, pager, KPI card, status badge, empty state, error banner and toasts | PrimeNG and the Angular CDK inject inline styles, which the CSP (`style-src 'self'`) blocks. Keeping the CSP strict mattered more than the library. |
 | LightGBM or XGBoost, and statsmodels | scikit-learn `HistGradientBoostingRegressor` with quantile loss (the same histogram gradient-boosting method) and an additive Holt-Winters model written in NumPy | Fewer native dependencies in the ML image. Forecasts meet the brief's accuracy gate (MAPE under 15% on the synthetic benchmark). |
-| Spring Data JPA with `ddl-auto: validate` | `JdbcClient` and records, with `spring-boot-starter-jdbc` (the JPA starter was removed) | See Decisions. Flyway owns the schema. |
+| Spring Data JPA with `ddl-auto: validate` | Spring Data JPA with `ddl-auto: validate` in the notification module only; `JdbcClient` and records in every other module | See Persistence. Flyway owns the schema. |
 | WebSocket (STOMP) or Server-Sent Events | Server-Sent Events | The brief allows either. See Decisions. |
 | OpenTelemetry traces | A correlation ID (`X-Request-Id`) passed from Nginx through the Core API to the ML service, and included in logs and error responses | Distributed traces are not exported. Metrics are covered by Micrometer and the optional Prometheus and Grafana profile. |
 | Copilot retrieval with pgvector or FAISS, and model tool calling | TF-IDF retrieval over six local guides. The Core API assembles a read-only context of the customer's bills, forecast, tariff and anomalies, and the answer is built from it. | The knowledge base is small, and building answers from Core API data keeps every figure exact. An optional LLM rewrite is rejected if it introduces a number that is not in that data. |
@@ -136,6 +165,7 @@ profile, and Nginx blocks both at the edge.
 | Java baseline and Maven Wrapper | Java 21 (verified on JDK 25) and Maven 3.9.16 |
 | Spring Boot, Spring Modulith and Springdoc | 4.2.0, 2.2.0 and 3.2.1 |
 | Flyway and Testcontainers | 12.11.0 and 2.0.5 |
+| Hibernate ORM (notification module only) | 7.4.15 |
 | OpenPDF and ZXing | 2.4.0 and 3.5.3 |
 | Angular, Tailwind CSS and ECharts | 21.2, 4.3 and 6.1 |
 | Python, FastAPI, scikit-learn and NumPy | 3.12+, 0.165.0, 1.9.0 and 2.4.2 |
