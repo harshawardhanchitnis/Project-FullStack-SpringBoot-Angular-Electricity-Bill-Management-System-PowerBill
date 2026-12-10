@@ -4,7 +4,7 @@
 # The Energy Explainer keeps its deterministic, grounded answer whenever the model is slow, missing or ungrounded.
 services:
   ollama:
-    image: ollama/ollama:0.12.3@sha256:c622a7adec67cf5bd7fe1802b7e26aa583a955a54e91d132889301f50c3e0bd0
+    image: ollama/ollama:0.40.21@sha256:8079c3b9ed3c128e1eb2f5f59157f5ad895b7050eb8a9fcd4c06f496b282c3fd
     volumes:
       - ollama-models:/root/.ollama
     networks: [app]
