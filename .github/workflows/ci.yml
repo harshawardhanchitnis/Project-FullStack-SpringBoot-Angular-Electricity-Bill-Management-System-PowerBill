@@ -101,11 +101,17 @@ jobs:
           cp .env.example .env
           sed -i "s/^DEMO_MODE=.*/DEMO_MODE=true/; s/^DEMO_PASSWORD=.*/DEMO_PASSWORD=$password/" .env
           echo "E2E_DEMO_PASSWORD=$password" >> "$GITHUB_ENV"
-      - run: docker compose up --build --wait --wait-timeout 420
-      - working-directory: frontend
-        run: npm ci
-      - working-directory: frontend
-        run: npx playwright install --with-deps chromium
+      - name: Start the demo stack and prepare Playwright in parallel
+        shell: bash
+        run: |
+          # Docker builds from tracked sources and never copies the host's node_modules.
+          docker compose up --build --wait --wait-timeout 420 &
+          stack_pid=$!
+          status=0
+          (cd frontend && npm ci && npx playwright install --with-deps chromium) || status=$?
+          # Join even on failure so logs and teardown cannot race Compose.
+          wait "$stack_pid" || status=$?
+          exit "$status"
       - working-directory: frontend
         run: npm run e2e
       - if: failure()
