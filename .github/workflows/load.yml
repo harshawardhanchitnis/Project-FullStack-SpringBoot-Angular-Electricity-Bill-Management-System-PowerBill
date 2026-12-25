@@ -57,5 +57,3 @@ jobs:
           retention-days: 30
       - if: failure()
         run: docker compose logs --no-color
-      - if: always()
-        run: docker compose down
