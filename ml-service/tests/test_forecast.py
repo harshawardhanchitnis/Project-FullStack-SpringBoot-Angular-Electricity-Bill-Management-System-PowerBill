@@ -44,9 +44,10 @@ def _persistent(days: int, seed: int, phi: float, sigma: float):
 def test_the_cycle_band_is_not_too_narrow_for_persistent_errors():
     # Daily errors that persist (phi = 0.6) are what break both simple rules: on this series the old band, days
     # combined as independent, covered 26% and summed daily quantiles 91%. The backtest-calibrated band is
-    # checked against the true 20-day totals from 35 origins, four days apart, that the model has not seen.
+    # checked against the true 20-day totals from 18 origins, eight days apart, that the model has not seen. Each
+    # origin costs seven model fits, and closer ones mostly repeat each other's days.
     series = _persistent(560, seed=12, phi=0.6, sigma=1.2)
-    horizon, hits, widths, origins = 20, 0, [], range(400, 540, 4)
+    horizon, hits, widths, origins = 20, 0, [], range(400, 540, 8)
     for origin in origins:
         as_of = series[origin][0]
         result = forecaster.forecast(series[:origin], as_of, as_of + timedelta(days=horizon))
