@@ -15,7 +15,47 @@ permissions:
   contents: read
 
 jobs:
+  # Decides what a pull request can affect, from the files it changes. Each component is self-contained, so a change to
+  # one skips the other components' own checks; the stack job still runs for any of them, because it is where they
+  # meet. Documentation needs neither. A push to main, a manual run, a file no rule knows (workflows and shared files at
+  # the root) and a failed lookup all run everything. If main ever requires checks, require this job too: GitHub counts
+  # a skipped job as passed.
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      backend: ${{ steps.pick.outputs.backend }}
+      ml: ${{ steps.pick.outputs.ml }}
+      frontend: ${{ steps.pick.outputs.frontend }}
+      stack: ${{ steps.pick.outputs.stack }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          backend=false ml=false frontend=false stack=false
+          files="unknown"
+          if [ -n "$PR" ]; then
+            files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" --paginate \
+              --jq '.[] | .filename, (.previous_filename // empty)') || files="unknown"
+          fi
+          while IFS= read -r file; do
+            case "$file" in
+              backend/*) backend=true stack=true ;;
+              ml-service/*) ml=true stack=true ;;
+              frontend/*) frontend=true stack=true ;;
+              infra/* | docker-compose*.yml) stack=true ;;
+              docs/* | *.md | LICENSE) ;;
+              *) backend=true ml=true frontend=true stack=true ;;
+            esac
+          done <<< "$files"
+          printf '%s\n' "backend=$backend" "ml=$ml" "frontend=$frontend" "stack=$stack" | tee -a "$GITHUB_OUTPUT"
+
   backend:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -51,6 +91,8 @@ jobs:
           exit-code: "1"
 
   ml-service:
+    needs: changes
+    if: needs.changes.outputs.ml == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -68,6 +110,8 @@ jobs:
       - run: pip-audit --skip-editable
 
   frontend:
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -86,6 +130,8 @@ jobs:
       - run: npm audit --audit-level=high
 
   stack:
+    needs: changes
+    if: needs.changes.outputs.stack == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
