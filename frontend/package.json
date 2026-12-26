@@ -47,8 +47,10 @@
   },
   "overrides": {
     "@vitest/browser-playwright": "4.1.12",
+    "beasties": "^0.5.7",
     "glob": "^14.0.8",
     "minimatch": "^11.0.11",
+    "semver@^7": "^7.8.6",
     "tar": "^8.0.5"
   }
 }
