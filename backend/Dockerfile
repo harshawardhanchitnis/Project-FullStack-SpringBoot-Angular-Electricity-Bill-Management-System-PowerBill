@@ -10,6 +10,8 @@ FROM eclipse-temurin:21-jre@sha256:6685f53f44eb3e4878625c6995e05384066e9d400df2e
 WORKDIR /opt/gridiq
 # Apply Ubuntu security updates between base image releases.
 RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*
+# The API runs Java directly. Do not ship the base image's unused Pebble supervisor.
+RUN rm -f /usr/bin/pebble
 RUN groupadd --gid 10001 gridiq \
     && useradd --uid 10001 --gid gridiq --no-create-home gridiq
 COPY --from=build /opt/gridiq/target/gridiq-*.jar app.jar
