@@ -74,7 +74,7 @@ function lastMonth(): { year: number; month: number } {
     <app-pager [page]="page()" [size]="20" [total]="results()?.totalElements ?? 0" (pageChange)="search($event)" />
 
     <app-dialog [open]="!!detail()" [drawer]="true" [heading]="detail()?.account?.fullName ?? ''"
-                [subheading]="detail() ? detail()!.account.consumerNumber + ' · ' + detail()!.account.accountType : ''" (closed)="detail.set(null)">
+                [subheading]="detail() ? detail()!.account.consumerNumber + ' · ' + detail()!.account.accountType : ''" (closed)="close()">
       @if (detail(); as d) {
         <div class="space-y-6 text-sm">
           <section class="flex flex-wrap items-center gap-2">
@@ -283,6 +283,7 @@ export class Consumers {
         firstValueFrom(this.http.get<LedgerLine[]>(`/api/v1/ops/consumers/${id}/ledger?limit=12`)).catch(() => []),
         firstValueFrom(this.http.get<Page<Complaint>>(`/api/v1/ops/complaints?accountId=${id}&size=10`)).then((p) => p.content).catch(() => []),
       ]);
+      if (this.detail()?.account.id !== id) this.discardDrafts();
       this.detail.set(details);
       this.ledger.set(ledger);
       this.complaints.set(complaints);
@@ -291,6 +292,17 @@ export class Consumers {
     } catch (error) {
       this.toasts.error(error);
     }
+  }
+
+  protected close(): void {
+    this.detail.set(null);
+    this.discardDrafts();
+  }
+
+  /** A half-finished edit belongs to one consumer; it must never be saved onto the next one opened. */
+  private discardDrafts(): void {
+    this.contactDraft.set(null);
+    this.meterDraft.set(null);
   }
 
   protected editContact(account: Account): void {
