@@ -176,7 +176,7 @@ profile, and Nginx blocks both at the edge.
 | Flyway and Testcontainers | 12.11.0 and 2.0.5 |
 | Hibernate ORM (notification module only) | 7.4.15 |
 | OpenPDF and ZXing | 2.4.0 and 3.5.3 |
-| Angular, Tailwind CSS and ECharts | 21.2, 4.3 and 6.1 |
+| Angular, Tailwind CSS and ECharts | 22.3, 4.3 and 6.1 |
 | Python, FastAPI, scikit-learn and NumPy | 3.12+, 0.165.0, 1.9.0 and 2.4.2 |
 | Storage | PostgreSQL 17 with TimescaleDB Community Edition 2.x and Redis 7.2 |
 
