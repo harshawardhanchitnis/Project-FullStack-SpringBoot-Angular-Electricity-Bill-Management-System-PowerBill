@@ -8,7 +8,7 @@ with free, open-source components and no paid API keys.
 
 ```mermaid
 flowchart LR
-    Browser[Angular 21 SPA] --> Nginx[Nginx · CSP · same origin]
+    Browser[Angular 22 SPA] --> Nginx[Nginx · CSP · same origin]
     Nginx -->|/api/v1| Core[Spring Boot 4 + Spring Modulith Core API]
     Core --> PG[(PostgreSQL 17 + TimescaleDB)]
     Core --> Redis[(Redis 7)]
@@ -102,7 +102,7 @@ backend/      Spring Boot 4 + Spring Modulith Core API (identity, consumer, mete
               notification module, which uses Spring Data JPA
 ml-service/   FastAPI service for forecasting, anomaly detection and the Energy Explainer's rule-based answers, with
               a local knowledge base
-frontend/     Angular 21 zoneless SPA (customer portal and operations portal) and Playwright tests
+frontend/     Angular 22 zoneless SPA (customer portal and operations portal) and Playwright tests
 infra/        Nginx, Compose start scripts, Prometheus and Grafana provisioning
 tests/load/   k6 load smoke test
 docs/         Architecture, API, security and demo guides
