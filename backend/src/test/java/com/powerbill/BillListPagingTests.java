@@ -42,10 +42,11 @@ class BillListPagingTests extends IntegrationTestSupport {
             page.path("content").forEach(bill -> seen.add(UUID.fromString(bill.path("id").asText())));
             cursor = page.path("next").isNull() ? null : page.path("next").asText();
             if (cursor != null) {
-                // One bill sorts before the pages already read (newest period), the other after them (oldest).
+                // One bill sorts before the pages already read (newest period), the other after every bill so far, each
+                // older than the last, so it is still ahead even when the next page starts among the added ones.
                 // With offset paging the first would push a row already shown onto the next page.
                 copyBill(template, account, meter, 2099 - pages / 12, pages % 12 + 1);
-                stillAhead.add(copyBill(template, account, meter, 2000 + pages / 12, pages % 12 + 1));
+                stillAhead.add(copyBill(template, account, meter, 2019 - pages / 12, 12 - pages % 12));
             }
             pages++;
         } while (cursor != null && pages < 100);

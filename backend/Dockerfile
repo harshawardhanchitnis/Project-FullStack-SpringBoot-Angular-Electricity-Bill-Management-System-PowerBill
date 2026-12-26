@@ -8,8 +8,9 @@ RUN --mount=type=cache,target=/root/.m2 chmod +x mvnw && ./mvnw -B -ntp package 
 
 FROM eclipse-temurin:21-jre@sha256:6685f53f44eb3e4878625c6995e05384066e9d400df2eb18fcc7888740492ec7
 WORKDIR /opt/gridiq
-# Apply Ubuntu security updates between base image releases.
-RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*
+# Apply Ubuntu security updates between base image releases. pebble, Ubuntu's service manager, is not an apt package, so
+# those updates never reach it; GridIQ starts Java directly and does not use it.
+RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/* /usr/bin/pebble
 RUN groupadd --gid 10001 gridiq \
     && useradd --uid 10001 --gid gridiq --no-create-home gridiq
 COPY --from=build /opt/gridiq/target/gridiq-*.jar app.jar
