@@ -46,6 +46,9 @@
     "vitest": "4.1.12"
   },
   "overrides": {
+    "@angular/build": {
+      "beasties": "0.5.5"
+    },
     "@vitest/browser-playwright": "4.1.12",
     "glob": "^14.0.8",
     "minimatch": "^11.0.11",
