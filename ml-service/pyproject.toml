@@ -32,6 +32,10 @@ app = ["knowledge/*.md"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
+# Python 3.12's monitoring interface costs far less than coverage's default tracer and reports the same lines.
+[tool.coverage.run]
+core = "sysmon"
+
 [tool.ruff]
 target-version = "py312"
 line-length = 120
