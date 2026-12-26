@@ -45,7 +45,8 @@ class BillListPagingTests extends IntegrationTestSupport {
                 // One bill sorts before the pages already read (newest period), the other after them (oldest).
                 // With offset paging the first would push a row already shown onto the next page.
                 copyBill(template, account, meter, 2099 - pages / 12, pages % 12 + 1);
-                stillAhead.add(copyBill(template, account, meter, 2000 + pages / 12, pages % 12 + 1));
+                // Keep moving back in time once the cursor reaches bills inserted during this test.
+                stillAhead.add(copyBill(template, account, meter, 2000 - pages / 12, 12 - pages % 12));
             }
             pages++;
         } while (cursor != null && pages < 100);
