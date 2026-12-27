@@ -1,17 +1,30 @@
 package com.powerbill.notification.internal;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
 
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalInt;
 import java.util.UUID;
 
 import com.powerbill.TestDatabase;
+import com.powerbill.consumer.AccountDirectory;
+import com.powerbill.support.SupportEvents;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -19,6 +32,7 @@ import org.springframework.boot.jackson.autoconfigure.JacksonAutoConfiguration;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Limit;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.orm.jpa.JpaTransactionManager;
@@ -26,11 +40,15 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.transaction.AfterTransaction;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Runs the notification repository and inbox against the production database image (PostgreSQL 17 with TimescaleDB)
- * and the Flyway schema, never an in-memory database. Each test is one transaction, rolled back afterwards.
+ * and the Flyway schema, never an in-memory database. Each test is one transaction, rolled back afterwards, except the
+ * outage listener's, which commit and roll back themselves and delete their rows.
  *
  * <p>The table has no version column, so there is no optimistic-lock case: the only update sets the read flag to
  * {@code true}, which concurrent requests cannot lose.
@@ -58,6 +76,7 @@ class NotificationRepositoryTests {
     @Autowired JdbcClient db;
     @Autowired PlatformTransactionManager transactions;
 
+    private final List<UUID> users = new ArrayList<>();
     private UUID user;
 
     @BeforeEach
@@ -164,6 +183,112 @@ class NotificationRepositoryTests {
         assertThat(isRead(id)).isTrue();
     }
 
+    @Test
+    void addsOneRowPerUserInChunksAndSkipsThoseWhoHaveIt() {
+        var many = newUsers(NotificationInbox.CHUNK * 2 + 5);
+        UUID existing = many.get(0);
+        UUID alsoUnread = many.get(1);
+        assertThat(insert(UUID.randomUUID(), existing, "IN_APP", "outage:1")).isEqualTo(1);
+        // Unread rows count, whatever their key; read rows and other channels do not.
+        insert(UUID.randomUUID(), alsoUnread, "IN_APP", "bill:1");
+        insert(UUID.randomUUID(), alsoUnread, "IN_APP", "bill:2");
+        insert(UUID.randomUUID(), alsoUnread, "EMAIL", "bill:3");
+        db.sql("UPDATE notifications SET is_read=true WHERE user_id=? AND dedupe_key='bill:2'").param(alsoUnread)
+                .update();
+
+        var requested = new ArrayList<>(many);
+        requested.add(alsoUnread);
+        var added = addOutage(requested);
+        assertThat(added).extracting(NotificationFanout.Message::userId)
+                .containsExactlyElementsOf(many.stream().skip(1).sorted().toList());
+        assertThat(added).allSatisfy(message ->
+                assertThat(message.unread()).isEqualTo(message.userId().equals(alsoUnread) ? 2 : 1));
+
+        // What is pushed live is exactly the stored row, and matches a notification added on its own.
+        entities.clear();
+        for (var message : List.of(added.getFirst(), added.getLast())) {
+            var stored = notifications.findByIdAndUserId(message.notification().id(), message.userId()).orElseThrow();
+            assertThat(message.notification()).isEqualTo(stored.view());
+            assertThat(stored.channel()).isEqualTo("IN_APP");
+            assertThat(stored.dedupeKey()).isEqualTo("outage:1");
+            assertThat(stored.metadata()).containsExactly(Map.entry("incidentId", "1"));
+            assertThat(stored.createdAt())
+                    .isEqualTo(db.sql("SELECT now()").query(OffsetDateTime.class).single().toInstant());
+        }
+        var single = inbox.add(user, "OUTAGE", "Feeder trip", "Status: investigating.", "/app/support",
+                Map.of("incidentId", "1"), "outage:1").orElseThrow();
+        assertThat(added.getFirst().notification()).usingRecursiveComparison().ignoringFields("id").isEqualTo(single);
+
+        assertThat(addOutage(many)).isEmpty();
+        assertThat(rows(existing)).isEqualTo(1);
+        assertThat(rows(alsoUnread)).isEqualTo(4);
+        assertThat(addOutage(List.of())).isEmpty();
+    }
+
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void pushesAnOutageOnlyAfterCommitAndOnlyForNewRows() {
+        var fanout = mock(NotificationFanout.class);
+        var accounts = mock(AccountDirectory.class);
+        var service = service(fanout, accounts);
+        var event = outage("Feeder trip ".repeat(20));
+        UUID second = newUser();
+        when(accounts.usersInPincodes(List.of("411001"))).thenReturn(List.of(user), List.of(user, second),
+                List.of(user, second), List.of());
+        var transaction = new TransactionTemplate(transactions);
+
+        transaction.executeWithoutResult(status -> {
+            service.on(event);
+            assertThat(rows(user)).isEqualTo(1);
+            verifyNoInteractions(fanout);
+        });
+        transaction.executeWithoutResult(status -> service.on(event));
+        // Redelivered to the same customers, then with nobody in the area.
+        transaction.executeWithoutResult(status -> service.on(event));
+        transaction.executeWithoutResult(status -> service.on(event));
+
+        ArgumentCaptor<List<NotificationFanout.Message>> pushed = ArgumentCaptor.captor();
+        verify(fanout, times(2)).publishAll(pushed.capture());
+        verifyNoMoreInteractions(fanout);
+        assertThat(pushed.getAllValues()).extracting(batch -> batch.stream()
+                .map(NotificationFanout.Message::userId).toList()).containsExactly(List.of(user), List.of(second));
+        var listed = inbox.inbox(user, false, 10);
+        assertThat(listed.unread()).isEqualTo(1);
+        assertThat(listed.items()).containsExactly(pushed.getAllValues().getFirst().getFirst().notification());
+        assertThat(listed.items().getFirst().title()).hasSize(160).startsWith("Feeder trip").endsWith("…");
+        assertThat(listed.items().getFirst().message()).isEqualTo("Status: crew dispatched.");
+        assertThat(db.sql("SELECT dedupe_key FROM notifications WHERE user_id=?").param(user).query(String.class)
+                .single()).isEqualTo("outage:" + event.incidentId() + ":CREW_DISPATCHED");
+    }
+
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void aFailedOutageListenerLeavesNoRowsAndPushesNothing() {
+        var fanout = mock(NotificationFanout.class);
+        var accounts = mock(AccountDirectory.class);
+        var service = service(fanout, accounts);
+        // The last user in ID order does not exist, so the second chunk fails after the first was written.
+        var recipients = new ArrayList<>(newUsers(NotificationInbox.CHUNK));
+        recipients.add(new UUID(Long.MAX_VALUE, Long.MAX_VALUE));
+        when(accounts.usersInPincodes(any())).thenReturn(recipients);
+        var transaction = new TransactionTemplate(transactions);
+
+        assertThatThrownBy(() -> transaction.executeWithoutResult(status -> service.on(outage("Feeder trip"))))
+                .isInstanceOf(DataIntegrityViolationException.class);
+        assertThat(db.sql("SELECT count(*) FROM notifications WHERE user_id IN (:users)").param("users", users)
+                .query(Integer.class).single()).isZero();
+        verifyNoInteractions(fanout);
+    }
+
+    /** Tests that run without the class's transaction commit their rows, so those are deleted here. */
+    @AfterEach
+    void deleteCommittedRows() {
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+            db.sql("DELETE FROM notifications WHERE user_id IN (:users)").param("users", users).update();
+            db.sql("DELETE FROM users WHERE id IN (:users)").param("users", users).update();
+        }
+    }
+
     /** After every test's rollback, neither the JdbcClient rows nor the JPA rows remain. */
     @AfterTransaction
     void rolledBackTogether() {
@@ -176,13 +301,33 @@ class NotificationRepositoryTests {
                 "/app/bills", "{\"billId\":\"42\"}", dedupeKey);
     }
 
+    private List<NotificationFanout.Message> addOutage(List<UUID> recipients) {
+        return inbox.addAll(recipients, "OUTAGE", "Feeder trip", "Status: investigating.", "/app/support",
+                Map.of("incidentId", "1"), "outage:1");
+    }
+
+    private NotificationService service(NotificationFanout fanout, AccountDirectory accounts) {
+        return new NotificationService(inbox, fanout, accounts, null, null, null, "from@example.test",
+                "http://localhost");
+    }
+
+    private static SupportEvents.OutageChanged outage(String title) {
+        return new SupportEvents.OutageChanged(UUID.randomUUID(), "OUT-1", title, "UNPLANNED", "CREW_DISPATCHED",
+                List.of("411001"), null, true);
+    }
+
     private UUID newUser() {
-        UUID id = UUID.randomUUID();
-        db.sql("""
+        return newUsers(1).getFirst();
+    }
+
+    private List<UUID> newUsers(int count) {
+        var ids = db.sql("""
                 INSERT INTO users(id,email,password_hash,full_name,mobile_number,role)
-                VALUES (?,?,'not-a-hash','Test Customer','9000000000','CUSTOMER')
-                """).params(id, id + "@example.test").update();
-        return id;
+                SELECT id,id || '@example.test','not-a-hash','Test Customer','9000000000','CUSTOMER'
+                FROM (SELECT gen_random_uuid() AS id FROM generate_series(1,?)) AS ids RETURNING id
+                """).param(count).query(UUID.class).list();
+        users.addAll(ids);
+        return ids;
     }
 
     private void age(UUID id, int minutes) {
