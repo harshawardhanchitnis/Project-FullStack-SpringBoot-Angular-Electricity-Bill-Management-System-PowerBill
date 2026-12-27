@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
+import com.powerbill.common.RedisContinuity;
 import org.openpdf.text.pdf.PdfReader;
 import org.openpdf.text.pdf.parser.PdfTextExtractor;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -23,6 +24,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.utility.DockerImageName;
@@ -39,9 +41,7 @@ import tools.jackson.databind.ObjectMapper;
 @Import(StatementRecorder.class)
 abstract class IntegrationTestSupport {
 
-    static final GenericContainer<?> REDIS = new GenericContainer<>(DockerImageName
-            .parse("redis:7.2-alpine@sha256:2f66de68111e64c3927859f158f8e666066dae2b97d9f82770a6f37a5aa1c335"))
-            .withExposedPorts(6379);
+    static final GenericContainer<?> REDIS = new GenericContainer<>(RedisProxy.IMAGE).withExposedPorts(6379);
 
     static final GenericContainer<?> MAIL = new GenericContainer<>(DockerImageName
             .parse("axllent/mailpit:v1.31.3@sha256:ed9b00c609e77e99c79b93f1178255ebc271868920f2c69a8d166bd5634ed10d"))
@@ -75,7 +75,14 @@ abstract class IntegrationTestSupport {
     @LocalServerPort int port;
     @Autowired ObjectMapper json;
     @Autowired JdbcClient db;
+    @Autowired RedisContinuity continuity;
     final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+
+    /** Ends the minute after connecting to Redis in which every request checks its session in PostgreSQL. */
+    void trustCachedAuthState() {
+        continuity.hasLasted(Duration.ZERO); // connects first, since that starts the minute
+        ReflectionTestUtils.setField(continuity, "since", System.nanoTime() - Duration.ofMinutes(2).toNanos());
+    }
 
     HttpResponse<String> login(String email, String password) throws Exception {
         var response = call("POST", "/auth/login", Map.of("email", email, "password", password), null, null);
