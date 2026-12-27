@@ -1,10 +1,15 @@
 package com.powerbill.notification.internal;
 
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
@@ -19,6 +24,8 @@ import tools.jackson.databind.ObjectMapper;
 @Service
 class NotificationInbox {
     static final String IN_APP = "IN_APP";
+    /** Users per statement in {@link #addAll}: few round trips, while each array and result stays small. */
+    static final int CHUNK = 1_000;
     private final NotificationRepository notifications;
     private final ObjectMapper json;
 
@@ -38,6 +45,36 @@ class NotificationInbox {
         }
         // The insert bypasses the persistence context; reading the row back picks up the database's created_at.
         return notifications.findById(id).map(Notification::view);
+    }
+
+    /**
+     * Stores the same in-app notification for every user who does not already have one with this dedupe key. Returns
+     * the created ones, each with the user's unread count including it. Users are handled in ID order, so two calls
+     * whose users overlap take their row locks in the same order and cannot deadlock.
+     */
+    @Transactional
+    List<NotificationFanout.Message> addAll(Collection<UUID> users, String category, String title, String message,
+            String link, Map<String, Object> metadata, String dedupeKey) {
+        String metadataJson = json.writeValueAsString(metadata);
+        var added = new ArrayList<NotificationFanout.Message>();
+        UUID[] ordered = users.stream().distinct().sorted().toArray(UUID[]::new);
+        for (int start = 0; start < ordered.length; start += CHUNK) {
+            UUID[] chunk = Arrays.copyOfRange(ordered, start, Math.min(start + CHUNK, ordered.length));
+            var created = notifications.insertAllIfAbsent(chunk, IN_APP, category, title, message, link, metadataJson,
+                    dedupeKey);
+            if (created.isEmpty()) {
+                continue;
+            }
+            var recipients = created.stream().map(NotificationRepository.Created::getUserId).toArray(UUID[]::new);
+            var unread = notifications.countUnread(recipients, IN_APP).stream().collect(Collectors.toMap(
+                    NotificationRepository.Unread::getUserId, NotificationRepository.Unread::getUnread));
+            for (var row : created) {
+                added.add(new NotificationFanout.Message(row.getUserId(), new NotificationView(row.getId(), category,
+                        title, message, link, false, row.getCreatedAt().atOffset(ZoneOffset.UTC)),
+                        Math.toIntExact(unread.get(row.getUserId()))));
+            }
+        }
+        return added;
     }
 
     @Transactional(readOnly = true)

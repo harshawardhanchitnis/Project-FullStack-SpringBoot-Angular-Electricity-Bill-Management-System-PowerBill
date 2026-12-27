@@ -9,7 +9,6 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -145,9 +144,12 @@ class NotificationService {
                 : (event.declared() ? "" : "Update: ") + event.title();
         String message = event.status().equals("RESOLVED") ? "Supply has been restored in your area."
                 : "Status: " + event.status().replace('_', ' ').toLowerCase(Locale.ROOT) + "." + restoration;
-        for (UUID user : new HashSet<>(accounts.usersInPincodes(event.affectedPincodes()))) {
-            notify(user, "OUTAGE", title, message, "/app/support", Map.of("incidentId", event.incidentId()),
-                    "outage:" + event.incidentId() + ":" + event.status());
+        // An area can hold many thousands of customers, so their rows and live pushes are written in bulk.
+        var created = inbox.addAll(accounts.usersInPincodes(event.affectedPincodes()), "OUTAGE", truncate(title, 160),
+                truncate(message, 1000), "/app/support", Map.of("incidentId", event.incidentId()),
+                truncate("outage:" + event.incidentId() + ":" + event.status(), 120));
+        if (!created.isEmpty()) {
+            afterCommit(() -> stream.publishAll(created));
         }
     }
 

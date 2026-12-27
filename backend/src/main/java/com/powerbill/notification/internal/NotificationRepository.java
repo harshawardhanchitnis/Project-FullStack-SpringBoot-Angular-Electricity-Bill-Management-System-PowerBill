@@ -1,5 +1,6 @@
 package com.powerbill.notification.internal;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -31,6 +32,44 @@ interface NotificationRepository extends Repository<Notification, UUID> {
             """)
     int insertIfAbsent(UUID id, UUID userId, String channel, String category, String title, String message,
             String link, String metadata, String dedupeKey);
+
+    /**
+     * {@link #insertIfAbsent} for many users at once: one row each, all with the same content, returning only the rows
+     * that were created. The users are one {@code uuid[]} parameter, so their number is not limited by PostgreSQL's
+     * 65,535 parameters, and rows are inserted in the array's order, which decides the order the locks are taken in.
+     */
+    @NativeQuery("""
+            INSERT INTO notifications(id,user_id,channel,category,title,message,link,metadata,dedupe_key)
+            SELECT gen_random_uuid(),r.user_id,:channel,:category,:title,:message,:link,CAST(:metadata AS jsonb),:dedupeKey
+            FROM unnest(CAST(:userIds AS uuid[])) WITH ORDINALITY AS r(user_id,position)
+            ORDER BY r.position
+            ON CONFLICT (user_id,dedupe_key) DO NOTHING
+            RETURNING id,user_id,created_at
+            """)
+    List<Created> insertAllIfAbsent(UUID[] userIds, String channel, String category, String title, String message,
+            String link, String metadata, String dedupeKey);
+
+    /** Unread counts for many users, again with one array parameter. Users with nothing unread are left out. */
+    @NativeQuery("""
+            SELECT user_id,count(*) AS unread FROM notifications
+            WHERE user_id = ANY(CAST(:userIds AS uuid[])) AND channel=:channel AND NOT is_read
+            GROUP BY user_id
+            """)
+    List<Unread> countUnread(UUID[] userIds, String channel);
+
+    interface Created {
+        UUID getId();
+
+        UUID getUserId();
+
+        Instant getCreatedAt();
+    }
+
+    interface Unread {
+        UUID getUserId();
+
+        long getUnread();
+    }
 
     Optional<Notification> findById(UUID id);
 
