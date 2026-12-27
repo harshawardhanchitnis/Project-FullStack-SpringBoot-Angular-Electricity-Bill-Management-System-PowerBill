@@ -136,7 +136,7 @@ abstract class IntegrationTestSupport {
         return client.send(request("GET", path, null, bearer, null, Map.of()), HttpResponse.BodyHandlers.ofByteArray());
     }
 
-    private HttpRequest request(String method, String path, Object body, String bearer, String cookie,
+    HttpRequest request(String method, String path, Object body, String bearer, String cookie,
             Map<String, String> headers) throws Exception {
         var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/v1" + path))
                 .timeout(Duration.ofSeconds(30)).header("X-Request-Id", "phase2-integration");

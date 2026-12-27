@@ -9,7 +9,6 @@ import java.util.function.Supplier;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
@@ -94,11 +93,6 @@ class AuthStateCache {
 
     void evictFamily(UUID family) {
         evict(familyKey(family));
-    }
-
-    @TransactionalEventListener
-    void on(SessionRevocations.FamilyRevoked event) {
-        delete(familyKey(event.family()));
     }
 
     private void evict(String key) {

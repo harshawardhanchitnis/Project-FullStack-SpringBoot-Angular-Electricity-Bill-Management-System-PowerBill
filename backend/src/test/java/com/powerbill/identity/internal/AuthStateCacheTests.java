@@ -131,7 +131,7 @@ class AuthStateCacheTests {
         UUID family = UUID.randomUUID();
         when(redis.delete("gridiq:auth:family:" + family)).thenThrow(new QueryTimeoutException("redis is down"));
 
-        cache.on(new SessionRevocations.FamilyRevoked(family));
+        cache.evictFamily(family);
 
         verify(redis).delete("gridiq:auth:family:" + family);
     }
