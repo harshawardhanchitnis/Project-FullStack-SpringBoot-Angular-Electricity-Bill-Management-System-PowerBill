@@ -1,6 +1,8 @@
 import warnings
 from datetime import datetime, timedelta
 
+import numpy as np
+
 from app.services import anomaly_detector
 from tests import synthetic
 
@@ -105,3 +107,54 @@ def test_gaps_and_partial_days_never_emit_runtime_warnings():
     assert any(f.anomaly_type == "SPIKE" for f in findings)
     assert all(0 <= f.score <= 100 for f in findings)
     _assert_within_readings(findings, readings)
+
+
+def _count_forest_fits(monkeypatch):
+    fits = []
+
+    class CountingForest(anomaly_detector.IsolationForest):
+        def fit(self, X, *args, **kwargs):
+            fits.append(len(X))
+            return super().fit(X, *args, **kwargs)
+
+    monkeypatch.setattr(anomaly_detector, "IsolationForest", CountingForest)
+    return fits
+
+
+def _scale_day(readings, day, factor):
+    for reading in readings[day * 24 : (day + 1) * 24]:
+        reading[1] = round(reading[1] * factor, 4)
+
+
+def test_the_forest_is_not_fitted_when_no_day_could_be_reported(monkeypatch):
+    fits = _count_forest_fits(monkeypatch)
+    old_spike = synthetic.hourly()
+    _scale_day(old_spike, day=5, factor=1.8)  # unusual, but older than the last 30 days
+    explained = synthetic.hourly(seed=5)
+    synthetic.inject_zero(explained, start_day=25)  # low days that the zero-read rule already explains
+    for readings in (synthetic.hourly(), old_spike, explained):
+        anomaly_detector.detect([tuple(r) for r in readings], solar=False)
+    assert fits == []
+
+
+def test_the_forest_is_fitted_on_every_day_when_one_could_be_reported(monkeypatch):
+    fits = _count_forest_fits(monkeypatch)
+    readings = synthetic.hourly()
+    _scale_day(readings, day=35, factor=1.8)
+    findings = anomaly_detector.detect([tuple(r) for r in readings], solar=False)
+    assert fits == [45]
+    assert [(f.anomaly_type, f.start, f.reasons[0]["code"]) for f in findings] == [
+        ("SPIKE", readings[35 * 24][0], "ISOLATION_FOREST_OUTLIER")]
+
+
+def test_expected_by_hour_matches_a_plain_median_of_the_trailing_28_days():
+    rng = np.random.default_rng(7)
+    for days, missing in ((1, 0.0), (7, 0.0), (8, 0.0), (40, 0.0), (40, 0.3), (40, 0.75), (40, 1.0)):
+        imports = rng.uniform(0, 5, days * 24)
+        imports[rng.random(len(imports)) < missing] = np.nan
+        reference = []
+        for index in range(len(imports)):
+            values = [imports[index - 24 * back] for back in range(1, 29) if index - 24 * back >= 0]
+            values = [value for value in values if not np.isnan(value)]
+            reference.append(np.median(values) if len(values) >= 7 else np.nan)
+        np.testing.assert_array_equal(anomaly_detector._expected_by_hour(imports), reference)
