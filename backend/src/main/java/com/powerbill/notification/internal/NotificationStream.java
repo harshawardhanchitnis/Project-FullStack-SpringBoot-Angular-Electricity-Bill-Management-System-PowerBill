@@ -16,6 +16,8 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 /**
  * In-memory Server-Sent Events fan-out for one Core API instance. Each user may hold a few open streams (tabs).
  * Persisted notifications remain the source of truth, so a client that reconnects simply reloads the list.
+ * Opening one stream too many closes the oldest with a {@code replaced} event, which tells that tab not to reconnect at
+ * once: it would only push out the next one.
  */
 @Component
 class NotificationStream {
@@ -26,13 +28,21 @@ class NotificationStream {
     SseEmitter open(UUID user, int unread) {
         var emitter = new SseEmitter(TIMEOUT.toMillis());
         var userStreams = streams.computeIfAbsent(user, ignored -> new CopyOnWriteArraySet<>());
-        if (userStreams.size() >= MAX_STREAMS_PER_USER) {
-            userStreams.stream().findFirst().ifPresent(oldest -> {
-                userStreams.remove(oldest);
-                oldest.complete();
-            });
-        }
+        // Added before the check, so requests that arrive together cannot all pass it and exceed the limit.
         userStreams.add(emitter);
+        for (SseEmitter oldest : userStreams) {
+            if (userStreams.size() <= MAX_STREAMS_PER_USER) {
+                break;
+            }
+            if (userStreams.remove(oldest)) {
+                send(user, oldest, "replaced", Map.of());
+                try {
+                    oldest.complete();
+                } catch (RuntimeException alreadyEnding) {
+                    // The container is closing it after a broken connection; the new stream must not fail for that.
+                }
+            }
+        }
         Runnable remove = () -> userStreams.remove(emitter);
         emitter.onCompletion(remove);
         emitter.onTimeout(remove);

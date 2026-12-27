@@ -108,13 +108,20 @@ export class ThemeStore {
   }
 }
 
+/** A stream that stayed open this long was healthy, so the next reconnect starts from the shortest delay again. */
+const HEALTHY_STREAM_MS = 30_000;
+/** Shortest wait before a tab that is still visible retries after the server closed its stream for a newer one. */
+const REPLACED_RETRY_MS = 120_000;
+
 /** In-app notifications with live delivery over a fetch-based Server-Sent Events stream. */
 @Injectable({ providedIn: 'root' })
 export class NotificationStore {
   private readonly http = inject(HttpClient);
   private readonly auth = inject(AuthStore);
   private readonly toasts = inject(Toasts);
+  private readonly document = inject(DOCUMENT);
   private controller: AbortController | null = null;
+  private timer: ReturnType<typeof setTimeout> | undefined;
   private retry = 1000;
   readonly items = signal<Notification[]>([]);
   readonly unread = signal(0);
@@ -157,6 +164,7 @@ export class NotificationStore {
   }
 
   private disconnect(): void {
+    clearTimeout(this.timer);
     this.controller?.abort();
     this.controller = null;
     this.live.set(false);
@@ -171,6 +179,8 @@ export class NotificationStore {
   }
 
   private async stream(token: string, controller: AbortController): Promise<void> {
+    let opened: number | null = null;
+    let replaced = false;
     try {
       const response = await fetch('/api/v1/notifications/stream', {
         headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' },
@@ -178,7 +188,7 @@ export class NotificationStore {
       });
       if (!response.ok || !response.body) throw new Error(`stream ${response.status}`);
       this.live.set(true);
-      this.retry = 1000;
+      opened = Date.now();
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
       let buffer = '';
       let carry = '';
@@ -193,7 +203,9 @@ export class NotificationStore {
         buffer = (buffer + text).replace(/\r\n?/g, '\n');
         let boundary = buffer.indexOf('\n\n');
         while (boundary >= 0) {
-          this.handle(buffer.slice(0, boundary));
+          const block = buffer.slice(0, boundary);
+          if (/^event: ?replaced$/m.test(block)) replaced = true;
+          this.handle(block);
           buffer = buffer.slice(boundary + 2);
           boundary = buffer.indexOf('\n\n');
         }
@@ -202,13 +214,34 @@ export class NotificationStore {
       /* reconnect below */
     }
     this.live.set(false);
-    if (!controller.signal.aborted && this.controller === controller) {
-      setTimeout(() => {
-        const current = this.auth.token();
-        if (current && this.controller === controller) this.connect(current);
-      }, this.retry);
+    if (opened !== null && Date.now() - opened >= HEALTHY_STREAM_MS) this.retry = 1000;
+    if (controller.signal.aborted || this.controller !== controller) return;
+    if (replaced) {
+      this.reconnectWhenShown(controller.signal);
+    } else {
+      // Random jitter (half to all of the delay) keeps clients from reconnecting in step after a server restart.
+      this.timer = setTimeout(() => this.reconnect(), this.retry * (0.5 + Math.random() / 2));
       this.retry = Math.min(this.retry * 2, 30_000);
     }
+  }
+
+  /**
+   * The user has more tabs or devices open than the server keeps streams for. Reconnecting at once would close the
+   * next one's stream, and so on without end, so wait until the user comes back to this tab. A tab that is visible
+   * all along retries after two to four minutes. Disconnecting aborts the signal, which removes the listeners.
+   */
+  private reconnectWhenShown(signal: AbortSignal): void {
+    const shown = () => {
+      if (!this.document.hidden) this.reconnect();
+    };
+    this.document.addEventListener('visibilitychange', shown, { signal });
+    this.document.defaultView?.addEventListener('focus', shown, { signal });
+    this.timer = setTimeout(shown, REPLACED_RETRY_MS * (1 + Math.random()));
+  }
+
+  private reconnect(): void {
+    const token = this.auth.token();
+    if (token) this.connect(token);
   }
 
   /** Parses one SSE event block. Malformed frames are skipped rather than breaking the stream. */
