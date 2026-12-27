@@ -1,13 +1,16 @@
 package com.powerbill.identity.internal;
 
 import java.time.Duration;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -17,11 +20,15 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * refresh-token family is still active. Entries live for 60 seconds and are evicted as soon as a password, role,
  * status or session changes, so access-token validation normally needs no PostgreSQL query. Revoked families are
  * also listed in {@link SessionRevocations}, which is checked first. If Redis fails, every check reads PostgreSQL.
+ * An eviction that Redis did not take is repeated before the next cached read, so an entry that survived an outage
+ * does not bring back a session that ended during it.
  */
 @Component
 class AuthStateCache {
     private static final Duration TTL = Duration.ofSeconds(60);
     private final StringRedisTemplate redis;
+    /** Keys whose eviction failed, with the {@link System#nanoTime} by which the entry has expired anyway. */
+    private final Map<String, Long> missedEvictions = new ConcurrentHashMap<>();
 
     AuthStateCache(StringRedisTemplate redis) {
         this.redis = redis;
@@ -54,7 +61,7 @@ class AuthStateCache {
     Optional<State> user(UUID userId, Supplier<Optional<State>> loader) {
         String key = userKey(userId);
         try {
-            String cached = redis.opsForValue().get(key);
+            String cached = read(key);
             if (cached != null) {
                 var state = State.decode(cached);
                 if (state.isPresent()) {
@@ -73,7 +80,7 @@ class AuthStateCache {
     boolean familyActive(UUID family, BooleanSupplier loader) {
         String key = familyKey(family);
         try {
-            if ("1".equals(redis.opsForValue().get(key))) {
+            if ("1".equals(read(key))) {
                 return true;
             }
         } catch (DataAccessException error) {
@@ -107,6 +114,35 @@ class AuthStateCache {
         }
     }
 
+    /** Other instances read the same entries, so a missed eviction does not wait for this instance's next request. */
+    @Scheduled(fixedDelay = 1_000)
+    void retryMissedEvictions() {
+        try {
+            deleteMissed();
+        } catch (DataAccessException error) {
+            // Still unavailable: this instance reads PostgreSQL until the deletion succeeds.
+        }
+    }
+
+    /** Fails like any other read, so the caller asks PostgreSQL, until the evictions Redis missed have been made. */
+    private String read(String key) {
+        deleteMissed();
+        return redis.opsForValue().get(key);
+    }
+
+    private void deleteMissed() {
+        if (missedEvictions.isEmpty()) {
+            return;
+        }
+        long now = System.nanoTime();
+        missedEvictions.values().removeIf(expiry -> expiry - now < 0);
+        var missed = Map.copyOf(missedEvictions);
+        if (!missed.isEmpty()) {
+            redis.delete(missed.keySet());
+            missed.forEach(missedEvictions::remove); // only if the same key was not missed again meanwhile
+        }
+    }
+
     private void write(String key, String value) {
         try {
             redis.opsForValue().set(key, value, TTL);
@@ -119,7 +155,7 @@ class AuthStateCache {
         try {
             redis.delete(key);
         } catch (DataAccessException error) {
-            // Entries expire within the TTL; session versions and the revocation list still apply.
+            missedEvictions.put(key, System.nanoTime() + TTL.toNanos());
         }
     }
 

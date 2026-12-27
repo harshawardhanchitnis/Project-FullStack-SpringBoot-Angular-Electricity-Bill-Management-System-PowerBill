@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 
 import java.time.Duration;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -134,6 +135,39 @@ class AuthStateCacheTests {
         cache.evictFamily(family);
 
         verify(redis).delete("gridiq:auth:family:" + family);
+    }
+
+    @Test
+    void anEvictionRedisMissedIsRepeatedBeforeTheNextCachedRead() {
+        UUID family = UUID.randomUUID();
+        String key = "gridiq:auth:family:" + family;
+        when(redis.delete(key)).thenThrow(new QueryTimeoutException("redis is down"));
+        when(redis.delete(Set.of(key))).thenThrow(new QueryTimeoutException("redis is still down")).thenReturn(1L);
+        when(redis.opsForValue()).thenReturn(values);
+        cache.evictFamily(family);
+
+        // While the eviction is outstanding the entry is not even read; PostgreSQL answers.
+        assertThat(cache.familyActive(family, () -> false)).isFalse();
+        verify(values, never()).get(anyString());
+
+        assertThat(cache.familyActive(family, () -> false)).isFalse();
+        assertThat(cache.familyActive(family, () -> false)).isFalse();
+        verify(redis, times(2)).delete(Set.of(key));
+        verify(values, times(2)).get(key);
+    }
+
+    @Test
+    void theScheduledRetryRepeatsMissedEvictionsAndToleratesAnOutage() {
+        cache.retryMissedEvictions();
+        verify(redis, never()).delete(org.mockito.ArgumentMatchers.<String>anyCollection());
+
+        when(redis.delete(USER_KEY)).thenThrow(new QueryTimeoutException("redis is down"));
+        when(redis.delete(Set.of(USER_KEY))).thenThrow(new QueryTimeoutException("redis is still down")).thenReturn(1L);
+        cache.evictUser(USER);
+        for (int i = 0; i < 3; i++) {
+            cache.retryMissedEvictions();
+        }
+        verify(redis, times(2)).delete(Set.of(USER_KEY));
     }
 
     @Test
