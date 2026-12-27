@@ -1,20 +1,12 @@
 package com.powerbill;
 
+import static com.powerbill.RedisProxy.await;
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.io.Closeable;
-import java.io.IOException;
-import java.net.BindException;
-import java.net.InetSocketAddress;
-import java.net.ServerSocket;
-import java.net.Socket;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.Callable;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -38,14 +30,8 @@ import org.testcontainers.containers.GenericContainer;
 class RedisOutageTests extends IntegrationTestSupport {
     /** One command timeout ({@code spring.data.redis.timeout}): the least a single queued command would cost. */
     private static final Duration COMMAND_TIMEOUT = Duration.ofSeconds(2);
-    private static final GenericContainer<?> OWN_REDIS =
-            new GenericContainer<>(REDIS.getDockerImageName()).withExposedPorts(6379);
-    private static final Proxy PROXY;
-
-    static {
-        OWN_REDIS.start();
-        PROXY = new Proxy(OWN_REDIS.getHost(), OWN_REDIS.getMappedPort(6379));
-    }
+    private static final GenericContainer<?> OWN_REDIS = RedisProxy.startRedis();
+    private static final RedisProxy PROXY = new RedisProxy(OWN_REDIS);
 
     @DynamicPropertySource
     static void ownRedis(DynamicPropertyRegistry config) {
@@ -64,10 +50,8 @@ class RedisOutageTests extends IntegrationTestSupport {
     void requestsFallBackAtOnceAndCachingResumesAfterwards() throws Exception {
         String email = "redis-outage@example.test";
         String token = registerVerified(email, "9876500021");
-        var profile = call("GET", "/auth/me", null, token, null);
-        assertThat(profile.statusCode()).isEqualTo(200);
-        String cachedState = "gridiq:auth:state:" + json(profile).path("id").asText();
-        assertThat(inRedis(cachedState)).isTrue();
+        String cachedState = "gridiq:auth:state:" + json(call("GET", "/auth/me", null, token, null)).path("id").asText();
+        cacheThroughARequest(token, cachedState);
 
         cutRedis();
         // Each request makes three Redis commands, so all fifteen together must beat a single timeout.
@@ -89,9 +73,14 @@ class RedisOutageTests extends IntegrationTestSupport {
         restoreRedis();
         redis.delete(cachedState);
         assertThat(call("GET", "/auth/me", null, token, null).statusCode()).isEqualTo(200);
-        assertThat(inRedis(cachedState)).isTrue();
+        assertThat(inRedis(cachedState)).isFalse(); // the connection is too young for cached entries
+        cacheThroughARequest(token, cachedState);
         await("the rate limiter to reconnect",
                 () -> call("POST", "/auth/login", credentials, null, null).statusCode() == 200);
+
+        // The assistant's limiter connects on first use, which says nothing about the connection the cache uses.
+        call("GET", "/ai/forecast/" + UUID.randomUUID(), null, token, null);
+        assertThat(continuity.hasLasted(Duration.ofMinutes(1))).isTrue();
     }
 
     @Test
@@ -100,9 +89,9 @@ class RedisOutageTests extends IntegrationTestSupport {
         registerVerified(email, "9876500022");
         var session = login(email, CUSTOMER_PASSWORD);
         String token = token(session);
-        assertThat(call("GET", "/auth/me", null, token, null).statusCode()).isEqualTo(200);
         String claims = new String(Base64.getUrlDecoder().decode(token.split("\\.")[1]));
         String cachedFamily = "gridiq:auth:family:" + json.readTree(claims).path("sid").asText();
+        cacheThroughARequest(token, cachedFamily);
 
         cutRedis();
         assertThat(call("POST", "/auth/logout", null, null, cookie(session)).statusCode()).isEqualTo(204);
@@ -112,7 +101,7 @@ class RedisOutageTests extends IntegrationTestSupport {
 
         restoreRedis();
         assertThat(call("GET", "/auth/me", null, token, null).statusCode()).isEqualTo(401);
-        assertThat(inRedis(cachedFamily)).isFalse();
+        await("the missed eviction to be repeated", () -> !inRedis(cachedFamily));
     }
 
     @Test
@@ -129,6 +118,12 @@ class RedisOutageTests extends IntegrationTestSupport {
             redis.convertAndSend(channel.getTopic(), "{}");
             return received.await(200, TimeUnit.MILLISECONDS);
         });
+    }
+
+    private void cacheThroughARequest(String token, String key) throws Exception {
+        trustCachedAuthState();
+        assertThat(call("GET", "/auth/me", null, token, null).statusCode()).isEqualTo(200);
+        assertThat(inRedis(key)).isTrue();
     }
 
     private void cutRedis() throws Exception {
@@ -153,125 +148,5 @@ class RedisOutageTests extends IntegrationTestSupport {
     /** Asks Redis directly, so it also answers while the Core API is cut off. */
     private static boolean inRedis(String key) throws Exception {
         return OWN_REDIS.execInContainer("redis-cli", "EXISTS", key).getStdout().trim().equals("1");
-    }
-
-    private static void await(String what, Callable<Boolean> condition) throws Exception {
-        long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
-        while (!condition.call()) {
-            assertThat(System.nanoTime()).as("Timed out waiting for " + what).isLessThan(deadline);
-            Thread.sleep(50);
-        }
-    }
-
-    /**
-     * Forwards one local port to Redis. During an outage it closes every connection and the port refuses new ones, as
-     * when Redis stops (accepting and then dropping them would make Lettuce fail its queued commands early). The port
-     * stays bound without listening meanwhile, so nothing else takes it.
-     */
-    private static final class Proxy {
-        private final String host;
-        private final int redisPort;
-        private final Set<Socket> sockets = ConcurrentHashMap.newKeySet();
-        private InetSocketAddress address = new InetSocketAddress("127.0.0.1", 0);
-        private ServerSocket listener;
-        private Socket reservation;
-
-        Proxy(String host, int redisPort) {
-            this.host = host;
-            this.redisPort = redisPort;
-            try {
-                listen();
-            } catch (Exception error) {
-                throw new IllegalStateException(error);
-            }
-        }
-
-        int port() {
-            return address.getPort();
-        }
-
-        void cut() throws Exception {
-            listener.close();
-            sockets.forEach(this::close);
-            await("the port to be reserved", () -> {
-                reservation = new Socket();
-                reservation.setReuseAddress(true);
-                return bound(() -> reservation.bind(address), reservation);
-            });
-        }
-
-        void restore() throws Exception {
-            if (reservation != null) {
-                reservation.close();
-                reservation = null;
-                listen();
-            }
-        }
-
-        private void listen() throws Exception {
-            await("the port to be free", () -> {
-                listener = new ServerSocket();
-                listener.setReuseAddress(true);
-                return bound(() -> listener.bind(address), listener);
-            });
-            address = new InetSocketAddress("127.0.0.1", listener.getLocalPort());
-            ServerSocket current = listener;
-            Thread.startVirtualThread(() -> {
-                while (!current.isClosed()) {
-                    try {
-                        forward(current, current.accept());
-                    } catch (IOException error) {
-                        // The outage began, or this connection failed and the client tries again.
-                    }
-                }
-            });
-        }
-
-        private void forward(ServerSocket current, Socket client) throws IOException {
-            sockets.add(client);
-            Socket server = new Socket(host, redisPort);
-            sockets.add(server);
-            Thread.startVirtualThread(() -> copy(client, server));
-            Thread.startVirtualThread(() -> copy(server, client));
-            if (current.isClosed()) { // cut while connecting
-                close(client);
-                close(server);
-            }
-        }
-
-        /** Closed connections can hold the port for a moment, so a failed bind is tried again. */
-        private static boolean bound(Bind bind, Closeable socket) throws IOException {
-            try {
-                bind.run();
-                return true;
-            } catch (BindException error) {
-                socket.close();
-                return false;
-            }
-        }
-
-        private void copy(Socket from, Socket to) {
-            try {
-                from.getInputStream().transferTo(to.getOutputStream());
-            } catch (IOException error) {
-                // Either side closed.
-            } finally {
-                close(from);
-                close(to);
-            }
-        }
-
-        private void close(Socket socket) {
-            sockets.remove(socket);
-            try {
-                socket.close();
-            } catch (IOException error) {
-                // Already closed.
-            }
-        }
-
-        private interface Bind {
-            void run() throws IOException;
-        }
     }
 }

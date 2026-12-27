@@ -1,8 +1,11 @@
 package com.powerbill.identity.internal;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -13,6 +16,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
+import com.powerbill.common.RedisContinuity;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -33,11 +37,13 @@ class AuthStateCacheTests {
 
     @Mock StringRedisTemplate redis;
     @Mock ValueOperations<String, String> values;
+    @Mock RedisContinuity continuity;
     AuthStateCache cache;
 
     @BeforeEach
     void setUp() {
-        cache = new AuthStateCache(redis);
+        cache = new AuthStateCache(redis, continuity);
+        lenient().when(continuity.hasLasted(any())).thenReturn(true);
     }
 
     @Test
@@ -138,22 +144,25 @@ class AuthStateCacheTests {
     }
 
     @Test
-    void anEvictionRedisMissedIsRepeatedBeforeTheNextCachedRead() {
+    void entriesAreNeitherUsedNorWrittenUntilTheConnectionHasOutlastedThem() {
         UUID family = UUID.randomUUID();
-        String key = "gridiq:auth:family:" + family;
-        when(redis.delete(key)).thenThrow(new QueryTimeoutException("redis is down"));
-        when(redis.delete(Set.of(key))).thenThrow(new QueryTimeoutException("redis is still down")).thenReturn(1L);
+        when(continuity.hasLasted(argThat(wait -> wait.compareTo(Duration.ofSeconds(60)) > 0))).thenReturn(false);
         when(redis.opsForValue()).thenReturn(values);
+        when(values.get(anyString())).thenReturn("1");
+
+        assertThat(cache.familyActive(family, () -> false)).isFalse();
+        assertThat(cache.familyActive(family, () -> true)).isTrue();
+        verify(values, never()).set(anyString(), anyString(), any(Duration.class));
+    }
+
+    @Test
+    void anEvictionRedisRefusesOnAWorkingConnectionAlsoEndsTrustInTheEntry() {
+        UUID family = UUID.randomUUID();
+        when(redis.delete("gridiq:auth:family:" + family)).thenThrow(new QueryTimeoutException("redis is read-only"));
+
         cache.evictFamily(family);
 
-        // While the eviction is outstanding the entry is not even read; PostgreSQL answers.
-        assertThat(cache.familyActive(family, () -> false)).isFalse();
-        verify(values, never()).get(anyString());
-
-        assertThat(cache.familyActive(family, () -> false)).isFalse();
-        assertThat(cache.familyActive(family, () -> false)).isFalse();
-        verify(redis, times(2)).delete(Set.of(key));
-        verify(values, times(2)).get(key);
+        verify(continuity).restart();
     }
 
     @Test

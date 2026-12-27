@@ -139,6 +139,7 @@ class IdentityFlowTests extends IntegrationTestSupport {
                     "customer%02d@demo.powerbill.invalid".formatted(5 + i % 10), "password", DEMO_PASSWORD), null, null,
                     Map.of("X-Forwarded-For", "192.0.2." + (i + 1)));
             assertThat(session.statusCode()).withFailMessage(session.body()).isEqualTo(200);
+            trustCachedAuthState();
             assertThat(call("GET", "/auth/me", null, token(session), null).statusCode()).isEqualTo(200);
             sessions.add(session);
         }

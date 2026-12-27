@@ -9,11 +9,13 @@ import org.springframework.boot.data.redis.autoconfigure.ClientResourcesBuilderC
 import org.springframework.boot.data.redis.autoconfigure.LettuceClientOptionsBuilderCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 
 /**
  * Makes a lost Redis connection cheap. By default Lettuce queues commands while it is disconnected, so each one holds
  * its request thread for the whole command timeout before the caller falls back to PostgreSQL. Both settings add to
- * the options and client resources that Spring Boot builds and closes.
+ * the options and client resources that Spring Boot builds and closes. {@link RedisContinuity} then tells when
+ * entries that survived an outage may be used again.
  */
 @Configuration(proxyBeanMethods = false)
 class RedisOutages {
@@ -22,6 +24,11 @@ class RedisOutages {
     @Bean
     LettuceClientOptionsBuilderCustomizer rejectCommandsWhileDisconnected() {
         return options -> options.disconnectedBehavior(DisconnectedBehavior.REJECT_COMMANDS);
+    }
+
+    @Bean
+    RedisContinuity redisContinuity(LettuceConnectionFactory redis) {
+        return new RedisContinuity(redis, System::nanoTime);
     }
 
     /** Lettuce backs off to 30 seconds between attempts; one second brings the caches back soon after Redis. */
