@@ -7,7 +7,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.event.TransactionalEventListener;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Component
 class SessionRevocations {
@@ -26,10 +27,27 @@ class SessionRevocations {
         }
     }
 
-    @TransactionalEventListener
-    void remember(FamilyRevoked event) {
+    /**
+     * Lists the family once the surrounding transaction commits, so a rollback revokes nothing. Not an application
+     * event: Spring Modulith would record its completion in a new transaction while the request still holds its own
+     * connection, and enough simultaneous sign-outs would then wait for each other until the pool times out.
+     */
+    void remember(UUID family) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            write(family);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                write(family);
+            }
+        });
+    }
+
+    private void write(UUID family) {
         try {
-            redis.opsForValue().set(key(event.family()), "1", Duration.ofDays(7));
+            redis.opsForValue().set(key(family), "1", Duration.ofDays(7));
         } catch (org.springframework.dao.DataAccessException error) {
             LOG.warn("Redis was unavailable while caching a committed session revocation.");
         }
@@ -38,6 +56,4 @@ class SessionRevocations {
     private String key(UUID family) {
         return "gridiq:auth:revoked:" + family;
     }
-
-    record FamilyRevoked(UUID family) {}
 }

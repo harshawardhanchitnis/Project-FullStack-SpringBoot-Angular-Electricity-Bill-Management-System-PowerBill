@@ -193,7 +193,7 @@ class IdentityService implements CustomerIdentity {
         }
         if (old.revokedAt() != null) {
             if (old.replacedById() != null) {
-                revoke(old.familyId());
+                store.revokeFamily(old.familyId());
                 audit("REFRESH_REUSE_REVOKED", user.id(), user.role(), request, Map.of());
             }
             return Optional.empty();
@@ -211,7 +211,7 @@ class IdentityService implements CustomerIdentity {
         }
         store.refresh(SecurityTokens.digest(rawToken)).ifPresent(token -> {
             IdentityStore.User user = store.byId(token.userId(), true).orElseThrow();
-            revoke(token.familyId());
+            store.revokeFamily(token.familyId());
             audit("SESSION_LOGGED_OUT", user.id(), user.role(), request, Map.of());
         });
     }
@@ -298,11 +298,6 @@ class IdentityService implements CustomerIdentity {
                 request.userAgent(), request.remoteAddress());
         String jwt = SecurityTokens.accessToken(encoder, user, family, expires.toInstant());
         return new IssuedSession(id, new Session(jwt, token, expires, profile(user)));
-    }
-
-    private void revoke(UUID family) {
-        store.revokeFamily(family);
-        events.publishEvent(new SessionRevocations.FamilyRevoked(family));
     }
 
     private void audit(String action, UUID user, String role, RequestContext request, Map<String, Object> changes) {

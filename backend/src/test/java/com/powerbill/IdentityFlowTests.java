@@ -7,12 +7,20 @@ import java.time.YearMonth;
 import java.time.ZoneId;
 import java.math.BigDecimal;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import tools.jackson.databind.JsonNode;
 
 class IdentityFlowTests extends IntegrationTestSupport {
+    @Autowired StringRedisTemplate redis;
 
     @Test
     void registersOwnsAndUpdatesOnlyTheAuthenticatedCustomerAccount() throws Exception {
@@ -119,6 +127,42 @@ class IdentityFlowTests extends IntegrationTestSupport {
         var fresh = login("customer02@demo.powerbill.invalid", DEMO_PASSWORD);
         assertThat(call("POST", "/auth/logout", null, null, cookie(fresh)).statusCode()).isEqualTo(204);
         assertThat(call("GET", "/auth/me", null, token(fresh), null).statusCode()).isEqualTo(401);
+    }
+
+    /** Three times as many sign-outs as the pool has connections: each may use only the connection it already holds. */
+    @Test
+    void manySimultaneousSignOutsDoNotExhaustTheConnectionPool() throws Exception {
+        var sessions = new ArrayList<HttpResponse<String>>();
+        for (int i = 0; i < 30; i++) {
+            // Every sign-in comes from its own client address, so the login rate limit does not apply.
+            var session = call("POST", "/auth/login", Map.of("email",
+                    "customer%02d@demo.powerbill.invalid".formatted(5 + i % 10), "password", DEMO_PASSWORD), null, null,
+                    Map.of("X-Forwarded-For", "192.0.2." + (i + 1)));
+            assertThat(session.statusCode()).withFailMessage(session.body()).isEqualTo(200);
+            assertThat(call("GET", "/auth/me", null, token(session), null).statusCode()).isEqualTo(200);
+            sessions.add(session);
+        }
+
+        var signOuts = new ArrayList<CompletableFuture<HttpResponse<String>>>();
+        for (var session : sessions) {
+            signOuts.add(client.sendAsync(request("POST", "/auth/logout", null, null, cookie(session), Map.of()),
+                    HttpResponse.BodyHandlers.ofString()));
+        }
+        CompletableFuture.allOf(signOuts.toArray(CompletableFuture[]::new)).get(10, TimeUnit.SECONDS);
+
+        assertThat(signOuts).allSatisfy(signOut -> assertThat(signOut.join().statusCode()).isEqualTo(204));
+        for (int i = 0; i < sessions.size(); i++) {
+            String token = token(sessions.get(i));
+            String claims = new String(Base64.getUrlDecoder().decode(token.split("\\.")[1]), StandardCharsets.UTF_8);
+            String family = json.readTree(claims).path("sid").asText();
+            assertThat(db.sql("SELECT count(*) FROM refresh_tokens WHERE family_id=? AND revoked_at IS NULL")
+                    .param(UUID.fromString(family)).query(Long.class).single()).isZero();
+            assertThat(redis.getExpire("gridiq:auth:revoked:" + family, TimeUnit.DAYS)).isBetween(6L, 7L);
+            assertThat(redis.hasKey("gridiq:auth:family:" + family)).isFalse();
+            assertThat(call("GET", "/auth/me", null, token, null).statusCode()).isEqualTo(401);
+            assertThat(call("POST", "/auth/refresh", null, null, cookie(sessions.get(i)),
+                    Map.of("X-Forwarded-For", "192.0.2." + (i + 1))).statusCode()).isEqualTo(401);
+        }
     }
 
     @Test
