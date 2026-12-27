@@ -330,4 +330,149 @@ describe('NotificationStore', () => {
       expect(store.live()).toBe(false);
     });
   });
+
+  describe('reconnecting', () => {
+    const REPLACED = 'event:ready\ndata:{"unread":0}\n\nevent:replaced\ndata:{}\n\n';
+    const realTimeout = setTimeout;
+    let streams: ReadableStreamDefaultController<Uint8Array>[];
+    let hidden: boolean;
+
+    beforeEach(async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      vi.spyOn(Math, 'random').mockReturnValue(0.5);
+      hidden = false;
+      vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+      streams = [];
+      vi.stubGlobal('fetch', vi.fn((_url: string, init: RequestInit) => {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            streams.push(controller);
+            init.signal!.addEventListener('abort', () => {
+              try {
+                controller.error(new DOMException('Aborted', 'AbortError'));
+              } catch {
+                /* already closed */
+              }
+            });
+          },
+        });
+        return Promise.resolve({ ok: true, status: 200, body } as unknown as Response);
+      }));
+      http.expectOne('/api/v1/auth/refresh').flush(session());
+      await TestBed.inject(AuthStore).ready;
+      TestBed.tick();
+      await opened(1);
+    });
+
+    afterEach(() => {
+      TestBed.inject(AuthStore).expire();
+      TestBed.tick();
+      http.verify();
+      vi.restoreAllMocks();
+    });
+
+    /** Lets the stream's promises settle; only setTimeout, clearTimeout and Date are faked. */
+    async function settle(): Promise<void> {
+      for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => realTimeout(resolve));
+    }
+
+    /** Checks that the given number of streams were opened in all, and that the latest one also loaded the inbox. */
+    async function opened(count: number): Promise<void> {
+      await settle();
+      expect(streams).toHaveLength(count);
+      http.expectOne('/api/v1/notifications?limit=30').flush({ items: [], unread: 0 });
+      expect(store.live()).toBe(true);
+    }
+
+    async function end(text = ''): Promise<void> {
+      const stream = streams.at(-1)!;
+      if (text) stream.enqueue(new TextEncoder().encode(text));
+      stream.close();
+      await settle();
+      expect(store.live()).toBe(false);
+    }
+
+    async function pass(ms: number): Promise<void> {
+      vi.advanceTimersByTime(ms);
+      await settle();
+    }
+
+    it('leaves a replaced stream closed while its tab is hidden, and reopens it once when shown', async () => {
+      hidden = true;
+      await end(REPLACED);
+      await pass(600_000);
+      document.dispatchEvent(new Event('visibilitychange'));
+      await settle();
+      expect(streams).toHaveLength(1);
+
+      hidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new Event('focus'));
+      await opened(2);
+    });
+
+    it('reopens a replaced stream when its window gets the focus', async () => {
+      await end(REPLACED);
+      window.dispatchEvent(new Event('focus'));
+      await opened(2);
+    });
+
+    it('retries a replaced stream after minutes when its tab stays visible', async () => {
+      await end(REPLACED);
+      await pass(179_999);
+      expect(streams).toHaveLength(1);
+      await pass(1);
+      await opened(2);
+    });
+
+    it('backs off to the ceiling while streams keep closing quickly', async () => {
+      for (const [index, delay] of [750, 1500, 3000, 6000, 12_000, 22_500, 22_500].entries()) {
+        await end();
+        await pass(delay - 1);
+        expect(streams).toHaveLength(index + 1);
+        await pass(1);
+        await opened(index + 2);
+      }
+    });
+
+    it('reconnects within a second when a stream drops after staying up', async () => {
+      for (const delay of [750, 1500, 3000]) {
+        await end();
+        await pass(delay);
+        await opened(streams.length);
+      }
+      await pass(30_000);
+      await end();
+      await pass(750);
+      await opened(5);
+    });
+
+    it('replaces a waiting retry when the token is refreshed', async () => {
+      await end(REPLACED);
+      const refreshed = TestBed.inject(AuthStore).refresh();
+      http.expectOne('/api/v1/auth/refresh').flush({ ...session(), accessToken: 'token-2' });
+      await refreshed;
+      TestBed.tick();
+      await opened(2);
+      window.dispatchEvent(new Event('focus'));
+      await pass(240_000);
+      expect(streams).toHaveLength(2);
+    });
+
+    it.each([['replaced', REPLACED], ['dropped', '']])('leaves no timer or listener after sign-out from a %s stream',
+      async (_case, text) => {
+        await end(text);
+        // The access token refresh is the only other timer, and sign-out clears it too.
+        expect(vi.getTimerCount()).toBe(2);
+        TestBed.inject(AuthStore).expire();
+        TestBed.tick();
+        expect(vi.getTimerCount()).toBe(0);
+        const token = vi.spyOn(TestBed.inject(AuthStore), 'token');
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.dispatchEvent(new Event('focus'));
+        expect(token).not.toHaveBeenCalled();
+        await settle();
+        expect(streams).toHaveLength(1);
+      });
+  });
 });

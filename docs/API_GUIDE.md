@@ -89,7 +89,7 @@ days for staff.
 | `GET /outages/active` | Signed in | Customers see incidents for their pincodes; staff see all |
 | `GET, POST /ops/outages`, `PATCH /ops/outages/{id}` | Support, field, admin | Declare and update incidents; affected customers are notified |
 | `GET /notifications`, `PATCH /notifications/{id}/read`, `PATCH /notifications/read-all` | Signed in | Inbox and unread count |
-| `GET /notifications/stream` | Signed in | Server-Sent Events: `ready` with the unread count, then `notification` events |
+| `GET /notifications/stream` | Signed in | Server-Sent Events: `ready` with the unread count, then `notification` events. A user can hold five streams per instance; opening another sends `replaced` to the oldest and closes it. A client that receives `replaced` should not reconnect at once |
 
 ## Analytics and AI
 
