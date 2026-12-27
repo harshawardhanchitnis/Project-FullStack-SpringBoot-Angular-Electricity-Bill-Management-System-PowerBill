@@ -136,6 +136,7 @@ keep that name for compatibility.
 | Only Nginx may set the client address | Nginx and the Core API share an `edge` network at fixed addresses. Tomcat honours `X-Forwarded-For` only from Nginx's address (`TRUSTED_PROXIES`), so a caller that reaches the API port another way cannot rotate the header to reset rate limits. The fixed backend address also lets Nginx resolve its upstream once at start-up, with no runtime DNS resolver. |
 | Per-user AI rate limits with Bucket4j | Energy Explainer chat, ticket triage and forecasts use token buckets in Redis updated with compare-and-swap, so concurrent requests cannot exceed the limit, and every Core API instance shares the same budget. |
 | Versioned cache keys instead of key scans | Dashboard caches embed per-account and per-area generation counters. Payments, adjustments and outages bump the counter, so stale entries are never read and nothing has to scan Redis. |
+| Peer groups shared in memory | Comparing a customer with similar meters needs every meter's 30-day total. Each Core API instance loads those once, keeps them for up to five minutes and lets concurrent requests share one load, so a dashboard reads only its own meter. The customer's own total comes from the same readings as the rest of the page; a correction to another meter's readings, or a change of its load or type, reaches the group within five minutes. The snapshot takes about 50 bytes a meter (10 MB for 200,000). |
 
 ## Differences from the implementation brief
 
