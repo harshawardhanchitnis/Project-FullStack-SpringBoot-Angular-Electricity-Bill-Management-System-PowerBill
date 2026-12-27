@@ -15,10 +15,12 @@ class IdentityStore {
             """;
     private final JdbcClient db;
     private final AuthStateCache states;
+    private final SessionRevocations revocations;
 
-    IdentityStore(JdbcClient db, AuthStateCache states) {
+    IdentityStore(JdbcClient db, AuthStateCache states, SessionRevocations revocations) {
         this.db = db;
         this.states = states;
+        this.revocations = revocations;
     }
 
     Optional<User> byEmail(String email, boolean lock) {
@@ -74,6 +76,9 @@ class IdentityStore {
     void revokeFamily(UUID family) {
         db.sql("UPDATE refresh_tokens SET revoked_at=now() WHERE family_id=? AND revoked_at IS NULL")
                 .param(family).update();
+        // After commit the family is listed as revoked first, so a request that re-caches it as active is still refused.
+        revocations.remember(family);
+        states.evictFamily(family);
     }
 
     boolean activeFamily(UUID userId, UUID family) {

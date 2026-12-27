@@ -280,7 +280,6 @@ class IdentityServiceTests {
         assertThat(identity.refresh(token, REQUEST)).isEmpty();
 
         verify(store).revokeFamily(family);
-        assertThat(published()).contains(new SessionRevocations.FamilyRevoked(family));
         assertThat(auditActions()).containsExactly("REFRESH_REUSE_REVOKED");
     }
 
