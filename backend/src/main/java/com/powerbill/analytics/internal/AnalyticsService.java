@@ -44,9 +44,11 @@ class AnalyticsService {
     private final AnomalyRegistry anomalies;
     private final TariffPricing pricing;
     private final JsonCache cache;
+    private final PeerGroups peerGroups;
 
     AnalyticsService(AccountDirectory accounts, MeterUsage usage, BillingLedger billing, BillingStatistics statistics,
-            SupportDirectory support, AnomalyRegistry anomalies, TariffPricing pricing, JsonCache cache) {
+            SupportDirectory support, AnomalyRegistry anomalies, TariffPricing pricing, JsonCache cache,
+            PeerGroups peerGroups) {
         this.accounts = accounts;
         this.usage = usage;
         this.billing = billing;
@@ -55,6 +57,7 @@ class AnalyticsService {
         this.anomalies = anomalies;
         this.pricing = pricing;
         this.cache = cache;
+        this.peerGroups = peerGroups;
     }
 
     ConsumerOverview overview(AccountDirectory.Account account, ServicePoint point, LocalDate today) {
@@ -118,36 +121,29 @@ class AnalyticsService {
                 support.openComplaints(account.id()), outages, months, last30, hours, windows,
                 account.monthlyBudgetInr(), anomalies.forMeter(point.meterId(), 3).stream()
                         .filter(item -> item.status().equals("OPEN") || item.status().equals("INVESTIGATING")).count(),
-                peer(point, today));
+                peer(point, today, sum(daily, today.minusDays(30), today, false)));
     }
 
     /**
      * Compares the meter's last 30 days with meters of the same connection type and load band. Only aggregates
      * leave this method, and nothing is returned when fewer than {@value #MIN_PEERS} other meters are in the group.
+     * The group may be a few minutes old, but {@code ownKwh} comes from the readings behind the rest of the page.
      */
-    PeerBenchmark peer(ServicePoint point, LocalDate today) {
-        var totals = usage.totalsByMeter(today.minusDays(30), today);
-        var own = totals.get(point.meterId());
-        if (own == null || own.importKwh().signum() == 0) {
+    PeerBenchmark peer(ServicePoint point, LocalDate today, BigDecimal ownKwh) {
+        if (ownKwh.signum() == 0) {
             return null;
         }
         String band = loadBand(point.sanctionedLoadKw());
-        var peers = accounts.billableServicePoints().stream()
-                .filter(other -> !other.meterId().equals(point.meterId())
-                        && other.connectionType().equals(point.connectionType())
-                        && loadBand(other.sanctionedLoadKw()).equals(band))
-                .map(other -> totals.get(other.meterId()))
-                .filter(item -> item != null && item.importKwh().signum() > 0)
-                .map(MeterUsage.Totals::importKwh).sorted().toList();
+        var peers = peerGroups.peers(point.meterId(), point.connectionType(), band, today);
         if (peers.size() < MIN_PEERS) {
             return null;
         }
         BigDecimal median = percentile(peers, 50);
-        long heavier = peers.stream().filter(kwh -> kwh.compareTo(own.importKwh()) > 0).count();
-        BigDecimal difference = own.importKwh().subtract(median).multiply(BigDecimal.valueOf(100))
+        int heavier = peers.size() - countUpTo(peers, ownKwh);
+        BigDecimal difference = ownKwh.subtract(median).multiply(BigDecimal.valueOf(100))
                 .divide(median, 1, RoundingMode.HALF_UP);
         String type = point.connectionType().charAt(0) + point.connectionType().substring(1).toLowerCase(Locale.ROOT);
-        return new PeerBenchmark(type + " · " + band, peers.size(), scale(own.importKwh()), scale(median),
+        return new PeerBenchmark(type + " · " + band, peers.size(), scale(ownKwh), scale(median),
                 scale(percentile(peers, 25)), scale(percentile(peers, 75)), difference,
                 (int) Math.round(heavier * 100.0 / peers.size()));
     }
@@ -157,6 +153,21 @@ class AnalyticsService {
             return "up to 5 kW";
         }
         return kw.compareTo(BigDecimal.TEN) <= 0 ? "5–10 kW" : "over 10 kW";
+    }
+
+    /** How many values of a sorted list are at most {@code limit}. */
+    private static int countUpTo(List<BigDecimal> sorted, BigDecimal limit) {
+        int low = 0;
+        int high = sorted.size();
+        while (low < high) {
+            int middle = (low + high) >>> 1;
+            if (sorted.get(middle).compareTo(limit) <= 0) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        return low;
     }
 
     /** Linear-interpolated percentile of a sorted list. */
