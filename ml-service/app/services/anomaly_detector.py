@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
 from sklearn.ensemble import IsolationForest
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -88,25 +89,24 @@ def _zero_reads(start, imports, exports) -> list[Finding]:
     return findings
 
 
-def _expected_by_hour(imports: np.ndarray, start: datetime, index: int) -> float | None:
-    """Median of the same local hour over the trailing 28 days, excluding the current day."""
-    same_hour = [index - 24 * day for day in range(1, 29) if index - 24 * day >= 0]
-    values = imports[same_hour]
-    values = values[~np.isnan(values)]
-    return float(np.median(values)) if len(values) >= 7 else None
+def _expected_by_hour(imports: np.ndarray) -> np.ndarray:
+    """Median of the same local hour over the trailing 28 days, excluding the current day; NaN below 7 values."""
+    padded = np.vstack([np.full((28, 24), np.nan), imports.reshape(-1, 24)])
+    history = np.sort(sliding_window_view(padded, 28, axis=0)[:-1], axis=-1)  # days x hours x 28, NaNs last
+    counts = np.count_nonzero(~np.isnan(history), axis=-1, keepdims=True)
+    middle = np.concatenate([(counts - 1) // 2, counts // 2], axis=-1)
+    medians = np.take_along_axis(history, middle, axis=-1).sum(axis=-1) / 2
+    return np.where(counts[..., 0] >= 7, medians, np.nan).ravel()
 
 
 def _near_zero(start, imports, exports, solar: bool, zero_spans, covered: tuple[int, int]) -> list[Finding]:
-    ratio = np.full(len(imports), np.nan)
-    for index in range(len(imports)):
-        expected = _expected_by_hour(imports, start, index)
-        if expected and expected > 0.05 and not np.isnan(imports[index]):
-            ratio[index] = imports[index] / expected
+    expected_by_hour = _expected_by_hour(imports)
+    ratio = np.divide(imports, expected_by_hour, out=np.full(len(imports), np.nan), where=expected_by_hour > 0.05)
+    # The window of an hour is the 12 hours before it and the 12 from it on; the first and last 12 hours have none.
+    windows = sliding_window_view(ratio, 24)[:-1]
+    usable = np.count_nonzero(~np.isnan(windows), axis=1) >= 18
     smoothed = np.full(len(imports), np.nan)
-    for index in range(12, len(imports) - 12):
-        window = ratio[index - 12 : index + 12]
-        if np.count_nonzero(~np.isnan(window)) >= 18:
-            smoothed[index] = np.nanmean(window)
+    smoothed[12:-12][usable] = np.nanmean(windows[usable], axis=1)
     low = np.nan_to_num(smoothed, nan=1) < 0.15
     findings = []
     for begin, end in _runs(low):
@@ -114,7 +114,7 @@ def _near_zero(start, imports, exports, solar: bool, zero_spans, covered: tuple[
         if end - begin < 36 or any(begin < e and end > b for b, e in zero_spans):
             continue
         actual = float(np.nansum(imports[begin:end]))
-        expected = sum(_expected_by_hour(imports, start, i) or 0 for i in range(begin, end))
+        expected = sum(np.nan_to_num(expected_by_hour[begin:end]).tolist())
         drop = 100 * (1 - actual / expected) if expected else 100
         hours = end - begin
         local = (start + timedelta(hours=begin))
@@ -166,41 +166,42 @@ def _isolation_forest(start, imports, explained: list[Finding]) -> list[Finding]
     days = len(imports) // 24
     if days < 21:
         return []
-    rows, keep = [], []
-    for day in range(days):
-        hours = imports[day * 24 : (day + 1) * 24]
-        # Skipping days with more than 4 missing hours (partial first and last days included) leaves at least one
-        # reading in the 5 night hours and 20 in the day, so none of the nan-reductions below sees an empty slice.
-        if np.count_nonzero(np.isnan(hours)) > 4:
-            continue
-        total = float(np.nansum(hours))
-        rows.append([total, _finite_mean(hours[0:5]), float(np.nansum(hours[18:22])) / (total or 1),
-                     float(np.nanmax(hours)), float(np.nanstd(hours))])
-        keep.append(day)
-    if len(rows) < 21:
+    grid = imports.reshape(days, 24)
+    # Skipping days with more than 4 missing hours (partial first and last days included) leaves at least one
+    # reading in the 5 night hours and 20 in the day, so none of the nan-reductions below sees an empty slice.
+    keep = np.flatnonzero(np.count_nonzero(np.isnan(grid), axis=1) <= 4).tolist()
+    if len(keep) < 21:
         return []
-    matrix = np.asarray(rows)
+    totals = np.nansum(grid[keep], axis=1)
+    median_total = float(np.median(totals))
+    ratios = totals / median_total if median_total else np.ones(len(keep))
+
+    def reportable(day: int, ratio: float) -> bool:
+        begin = start + timedelta(days=day)
+        return day >= days - 30 and (ratio >= 1.5 or ratio <= 0.5) and not any(
+            item.start <= begin < item.end or item.start < begin + timedelta(days=1) <= item.end
+            for item in explained)
+
+    # Fitting the forest dominates the run time, so skip it when no day could be reported whatever its score.
+    candidates = [position for position, day in enumerate(keep) if reportable(day, ratios[position])]
+    if not candidates:
+        return []
+    matrix = np.asarray([
+        [total, _finite_mean(hours[0:5]), float(np.nansum(hours[18:22])) / (total or 1),
+         float(np.nanmax(hours)), float(np.nanstd(hours))]
+        for total, hours in zip(totals, grid[keep], strict=True)])
     scaled = (matrix - matrix.mean(axis=0)) / (matrix.std(axis=0) + 1e-9)
     model = IsolationForest(n_estimators=200, contamination=0.03, random_state=11).fit(scaled)
     scores = model.decision_function(scaled)
-    labels = model.predict(scaled)
-    median_total = float(np.median(matrix[:, 0]))
     findings = []
-    for position, day in enumerate(keep):
-        if labels[position] != -1 or day < days - 30:
+    for position in candidates:
+        if scores[position] >= 0:  # predict() labels exactly the negative scores as outliers
             continue
-        begin = start + timedelta(days=day)
-        if any(item.start <= begin < item.end or item.start < begin + timedelta(days=1) <= item.end
-               for item in explained):
-            continue
-        total = matrix[position, 0]
-        ratio = total / median_total if median_total else 1
+        begin, ratio = start + timedelta(days=keep[position]), ratios[position]
         if ratio >= 1.5:
-            kind, detail = "SPIKE", f"Daily consumption {ratio:.1f}x the {len(rows)}-day median"
-        elif ratio <= 0.5:
-            kind, detail = "TAMPER_SUSPECTED", f"Daily consumption {100 * (1 - ratio):.0f}% below the median"
+            kind, detail = "SPIKE", f"Daily consumption {ratio:.1f}x the {len(keep)}-day median"
         else:
-            continue
+            kind, detail = "TAMPER_SUSPECTED", f"Daily consumption {100 * (1 - ratio):.0f}% below the median"
         depth = min(1.0, abs(float(scores[position])) * 4)
         findings.append(Finding(begin, begin + timedelta(days=1), kind, "MEDIUM" if depth < 0.6 else "HIGH",
                                 round(50 + 40 * depth, 1),
