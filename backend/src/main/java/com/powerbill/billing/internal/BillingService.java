@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import com.powerbill.audit.AuditAction;
@@ -171,8 +172,10 @@ class BillingService implements BillingLedger, com.powerbill.billing.BillingStat
         if (dryRun) {
             var previews = new ArrayList<Preview>();
             var errors = new ArrayList<RunError>();
+            Set<UUID> billedMeters = store.billedMeters(month.getYear(), month.getMonthValue());
             for (ServicePoint point : points) {
-                if (store.exists(point.meterId(), month.getYear(), month.getMonthValue())) {
+                if (billedMeters.contains(point.meterId())
+                        || store.exists(point.meterId(), month.getYear(), month.getMonthValue())) {
                     continue;
                 }
                 try {
@@ -198,6 +201,9 @@ class BillingService implements BillingLedger, com.powerbill.billing.BillingStat
             }
             return new RunResult(run, List.of(), List.of(), run.totalBilledInr());
         }
+        // Bills are never deleted, so a meter in this set stays billed. A meter missing from it may be billed while the run
+        // is under way, so those are still checked one by one inside their own transaction.
+        Set<UUID> billedMeters = store.billedMeters(month.getYear(), month.getMonthValue());
         UUID runId = UUID.randomUUID();
         transactions.executeWithoutResult(status -> store.insertRun(runId, key, month.getYear(), month.getMonthValue(), actor));
         int processed = 0;
@@ -207,6 +213,9 @@ class BillingService implements BillingLedger, com.powerbill.billing.BillingStat
         LocalDate issueDate = LocalDate.now(INDIA);
         for (ServicePoint point : points) {
             processed++;
+            if (billedMeters.contains(point.meterId())) {
+                continue;
+            }
             try {
                 BigDecimal amount = transactions.execute(status -> {
                     if (store.exists(point.meterId(), month.getYear(), month.getMonthValue())) {

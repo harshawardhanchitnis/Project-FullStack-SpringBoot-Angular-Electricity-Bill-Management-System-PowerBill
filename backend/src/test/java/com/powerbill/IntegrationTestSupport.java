@@ -201,6 +201,24 @@ abstract class IntegrationTestSupport {
         }
     }
 
+    /** Copies a bill to another meter and period, as if that meter had been billed for it. */
+    UUID copyBill(UUID template, UUID account, UUID meter, int year, int month) {
+        UUID id = UUID.randomUUID();
+        db.sql("""
+                INSERT INTO bills
+                SELECT (jsonb_populate_record(NULL::bills, to_jsonb(b) || jsonb_build_object(
+                    'id', CAST(:id AS uuid), 'bill_number', CAST(:number AS text),
+                    'consumer_account_id', CAST(:account AS uuid), 'meter_id', CAST(:meter AS uuid),
+                    'billing_year', CAST(:year AS integer), 'billing_month', CAST(:month AS integer),
+                    'billing_run_id', NULL, 'issued_at', now(), 'created_at', now(), 'updated_at', now(),
+                    'version', 0))).*
+                FROM bills b WHERE b.id=:template
+                """).param("id", id).param("number", "TEST-" + id.toString().substring(0, 18)).param("account", account)
+                .param("meter", meter).param("year", year).param("month", month).param("template", template)
+                .update();
+        return id;
+    }
+
     boolean mailArrived(String email, String subjectPrefix) throws Exception {
         String base = "http://" + MAIL.getHost() + ":" + MAIL.getMappedPort(8025);
         for (int attempt = 0; attempt < 40; attempt++) {
