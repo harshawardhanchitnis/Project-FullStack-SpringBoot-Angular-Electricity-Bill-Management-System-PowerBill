@@ -13,6 +13,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -22,6 +23,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -56,7 +58,7 @@ class AnalyticsServiceTests {
     private final TariffPricing pricing = mock(TariffPricing.class);
     private final JsonCache cache = mock(JsonCache.class);
     private final AnalyticsService analytics = new AnalyticsService(accounts, usage, billing, statistics, support,
-            anomalies, pricing, cache);
+            anomalies, pricing, cache, new PeerGroups(accounts, usage));
     private final AccountDirectory.Account account = new AccountDirectory.Account(UUID.randomUUID(), UUID.randomUUID(),
             "PB-ANA-01", "Priya Nair", "RESIDENTIAL", "priya@example.test", "9000000007", "ACTIVE",
             new BigDecimal("2500"));
@@ -134,10 +136,11 @@ class AnalyticsServiceTests {
     @Test
     void noPeerComparisonWithoutOwnUsage() {
         var point = point(UUID.randomUUID(), "DOMESTIC", "4", false);
-        when(usage.totalsByMeter(TODAY.minusDays(30), TODAY)).thenReturn(Map.of(), Map.of(point.meterId(), totals("0")));
+        stubFourPeers(point);
 
-        assertThat(analytics.peer(point, TODAY)).isNull();
-        assertThat(analytics.peer(point, TODAY)).isNull();
+        assertThat(analytics.peer(point, TODAY, BigDecimal.ZERO)).isNull();
+        assertThat(analytics.peer(point, TODAY, new BigDecimal("0.0000"))).isNull();
+        assertThat(analytics.peer(point, TODAY, BigDecimal.ONE)).isNotNull();
     }
 
     @Test
@@ -153,7 +156,7 @@ class AnalyticsServiceTests {
         when(usage.totalsByMeter(TODAY.minusDays(30), TODAY)).thenReturn(totals);
         when(accounts.billableServicePoints()).thenReturn(all);
 
-        assertThat(analytics.peer(point, TODAY)).isNull();
+        assertThat(analytics.peer(point, TODAY, new BigDecimal("200"))).isNull();
     }
 
     @Test
@@ -180,7 +183,7 @@ class AnalyticsServiceTests {
         when(usage.totalsByMeter(TODAY.minusDays(30), TODAY)).thenReturn(totals);
         when(accounts.billableServicePoints()).thenReturn(all);
 
-        var peer = analytics.peer(point, TODAY);
+        var peer = analytics.peer(point, TODAY, new BigDecimal("250"));
 
         assertThat(peer.group()).isEqualTo("Domestic · up to 5 kW");
         assertThat(peer.peers()).isEqualTo(4);
@@ -189,6 +192,87 @@ class AnalyticsServiceTests {
         assertThat(peer.p75Kwh()).isEqualByComparingTo("325");
         assertThat(peer.differencePct()).isEqualByComparingTo("0.0");
         assertThat(peer.moreEfficientThanPct()).isEqualTo(50);
+    }
+
+    @Test
+    void theOverviewComparesTheSameThirtyDaysItShows() {
+        var point = point(UUID.randomUUID(), "DOMESTIC", "4", false);
+        stubOverview(point, dailyUsage(true));
+        stubFourPeers(point);
+
+        // The window opens on May 16, so only the 14 June days at 12 kWh count.
+        assertThat(analytics.overview(account, point, TODAY).peers().yourKwh()).isEqualByComparingTo("168");
+    }
+
+    @Test
+    void thePeerComparisonMatchesAPlainRecalculationOnRandomGroups() {
+        var random = new Random(42);
+        String[] types = {"DOMESTIC", "COMMERCIAL"};
+        String[] loads = {"3", "5", "8", "12"};
+        int compared = 0;
+        for (int round = 0; round < 300; round++) {
+            var points = new ArrayList<ServicePoint>();
+            var totals = new HashMap<UUID, MeterUsage.Totals>();
+            int meters = 1 + random.nextInt(60);
+            // A narrow range gives many equal totals and zeros; a wide one gives four decimals and few ties.
+            boolean narrow = random.nextBoolean();
+            for (int index = 0; index < meters; index++) {
+                var point = point(new UUID(random.nextLong(), random.nextLong()), types[random.nextInt(types.length)],
+                        loads[random.nextInt(loads.length)], false);
+                points.add(point);
+                if (random.nextInt(10) > 0) {
+                    totals.put(point.meterId(), new MeterUsage.Totals(narrow ? BigDecimal.valueOf(random.nextInt(6))
+                            : BigDecimal.valueOf(random.nextInt(9_000_000), 4), BigDecimal.ZERO));
+                }
+            }
+            // A meter that is no longer billable still has usage, and is compared without being anyone's peer.
+            var disconnected = point(new UUID(random.nextLong(), random.nextLong()), "DOMESTIC", "3", false);
+            totals.put(disconnected.meterId(), totals("3"));
+            var subject = analyticsWith(points, totals);
+            var everyone = new ArrayList<>(points);
+            everyone.add(disconnected);
+
+            // Every meter takes its turn, so the lightest and the heaviest of each group are covered too.
+            for (var point : everyone) {
+                var own = totals.get(point.meterId());
+                var expected = plainPeer(point, points, totals);
+                assertThat(subject.peer(point, TODAY, own == null ? BigDecimal.ZERO : own.importKwh()))
+                        .isEqualTo(expected);
+                compared += expected == null ? 0 : 1;
+            }
+        }
+        assertThat(compared).isGreaterThan(1000);
+    }
+
+    @Test
+    void correctedOwnReadingsCountAtOnceAndTheOldTotalIsNotAPeer() {
+        var point = point(UUID.randomUUID(), "DOMESTIC", "4", false);
+        stubFourPeers(point);
+
+        var before = analytics.peer(point, TODAY, new BigDecimal("250"));
+        var after = analytics.peer(point, TODAY, new BigDecimal("350"));
+
+        assertThat(before.moreEfficientThanPct()).isEqualTo(50);
+        assertThat(after.yourKwh()).isEqualByComparingTo("350");
+        assertThat(after.moreEfficientThanPct()).isEqualTo(25);
+        assertThat(after.peers()).isEqualTo(4);
+        assertThat(after.medianKwh()).isEqualTo(before.medianKwh());
+        verify(usage, times(1)).totalsByMeter(any(), any());
+    }
+
+    @Test
+    void metersAddedOrMovedAfterTheSnapshotAreComparedWithTheirCurrentGroup() {
+        var point = point(UUID.randomUUID(), "DOMESTIC", "4", false);
+        stubFourPeers(point);
+        analytics.peer(point, TODAY, new BigDecimal("250"));
+
+        var added = analytics.peer(point(UUID.randomUUID(), "DOMESTIC", "4", false), TODAY, BigDecimal.TEN);
+        var moved = analytics.peer(point(point.meterId(), "DOMESTIC", "8", false), TODAY, new BigDecimal("250"));
+        var retyped = analytics.peer(point(point.meterId(), "INDUSTRIAL", "4", false), TODAY, new BigDecimal("250"));
+
+        assertThat(added.peers()).isEqualTo(5);
+        assertThat(moved).isNull();
+        assertThat(retyped).isNull();
     }
 
     @Test
@@ -342,6 +426,53 @@ class AnalyticsServiceTests {
     }
 
     // ----- Helpers -----
+
+    /** Four peers at 100 to 400 kWh, with the meter itself at 250 kWh. */
+    private void stubFourPeers(ServicePoint point) {
+        var points = new ArrayList<>(List.of(point));
+        var totals = new HashMap<>(Map.of(point.meterId(), totals("250")));
+        for (String kwh : List.of("100", "200", "300", "400")) {
+            var peer = point(UUID.randomUUID(), "DOMESTIC", "3", false);
+            points.add(peer);
+            totals.put(peer.meterId(), totals(kwh));
+        }
+        when(usage.totalsByMeter(TODAY.minusDays(30), TODAY)).thenReturn(totals);
+        when(accounts.billableServicePoints()).thenReturn(points);
+    }
+
+    private AnalyticsService analyticsWith(List<ServicePoint> points, Map<UUID, MeterUsage.Totals> totals) {
+        when(usage.totalsByMeter(TODAY.minusDays(30), TODAY)).thenReturn(totals);
+        when(accounts.billableServicePoints()).thenReturn(points);
+        return new AnalyticsService(accounts, usage, billing, statistics, support, anomalies, pricing, cache,
+                new PeerGroups(accounts, usage));
+    }
+
+    /** The comparison worked out from scratch for one meter: filter, sort and count without any sharing. */
+    private static AnalyticsService.PeerBenchmark plainPeer(ServicePoint point, List<ServicePoint> points,
+            Map<UUID, MeterUsage.Totals> totals) {
+        var own = totals.get(point.meterId());
+        if (own == null || own.importKwh().signum() == 0) {
+            return null;
+        }
+        String band = AnalyticsService.loadBand(point.sanctionedLoadKw());
+        var peers = points.stream().filter(other -> !other.meterId().equals(point.meterId())
+                        && other.connectionType().equals(point.connectionType())
+                        && AnalyticsService.loadBand(other.sanctionedLoadKw()).equals(band))
+                .map(other -> totals.get(other.meterId())).filter(item -> item != null && item.importKwh().signum() > 0)
+                .map(MeterUsage.Totals::importKwh).sorted().toList();
+        if (peers.size() < 4) {
+            return null;
+        }
+        BigDecimal median = AnalyticsService.percentile(peers, 50);
+        long heavier = peers.stream().filter(kwh -> kwh.compareTo(own.importKwh()) > 0).count();
+        String type = point.connectionType().equals("DOMESTIC") ? "Domestic" : "Commercial";
+        return new AnalyticsService.PeerBenchmark(type + " · " + band, peers.size(),
+                AnalyticsService.scale(own.importKwh()), AnalyticsService.scale(median),
+                AnalyticsService.scale(AnalyticsService.percentile(peers, 25)),
+                AnalyticsService.scale(AnalyticsService.percentile(peers, 75)),
+                own.importKwh().subtract(median).multiply(BigDecimal.valueOf(100)).divide(median, 1, RoundingMode.HALF_UP),
+                (int) Math.round(heavier * 100.0 / peers.size()));
+    }
 
     private void stubOverview(ServicePoint point, List<MeterUsage.DailyUsage> daily) {
         when(usage.dailyUsage(point.meterId(), LocalDate.of(2025, 7, 1), TODAY)).thenReturn(daily);
