@@ -3,6 +3,7 @@ package com.powerbill.notification.internal;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ScheduledFuture;
 
@@ -29,6 +30,8 @@ import tools.jackson.databind.ObjectMapper;
 @Component
 class NotificationFanout {
     static final String CHANNEL = "gridiq:notifications";
+    /** Notifications per Redis message in {@link #publishAll}, which keeps each message to a few hundred kilobytes. */
+    static final int BATCH = 500;
     private static final Logger LOG = LoggerFactory.getLogger(NotificationFanout.class);
     private final StringRedisTemplate redis;
     private final ObjectMapper json;
@@ -51,15 +54,41 @@ class NotificationFanout {
         }
     }
 
-    /** Called for every message on the channel, including this instance's own. */
+    /**
+     * Publishes many notifications as JSON arrays of messages, so an outage alert to thousands of customers takes a few
+     * Redis round trips instead of one each. Each instance skips the users who have no stream open on it.
+     */
+    void publishAll(List<Message> messages) {
+        for (int start = 0; start < messages.size(); start += BATCH) {
+            var batch = messages.subList(start, Math.min(start + BATCH, messages.size()));
+            try {
+                redis.convertAndSend(CHANNEL, json.writeValueAsString(batch));
+            } catch (DataAccessException | JacksonException error) {
+                LOG.debug("Live notification fan-out unavailable; delivering locally ({})",
+                        error.getClass().getSimpleName());
+                batch.forEach(this::push);
+            }
+        }
+    }
+
+    /** Called for every message on the channel, including this instance's own: one notification, or an array of them. */
     void receive(String body) {
         try {
-            var message = json.readValue(body, Message.class);
-            if (message.userId() != null && message.notification() != null) {
-                stream.push(message.userId(), message.notification(), message.unread());
+            if (body.startsWith("[")) {
+                for (var message : json.readValue(body, Message[].class)) {
+                    push(message);
+                }
+            } else {
+                push(json.readValue(body, Message.class));
             }
         } catch (JacksonException error) {
             LOG.warn("Ignored a malformed live notification message");
+        }
+    }
+
+    private void push(Message message) {
+        if (message.userId() != null && message.notification() != null) {
+            stream.push(message.userId(), message.notification(), message.unread());
         }
     }
 
