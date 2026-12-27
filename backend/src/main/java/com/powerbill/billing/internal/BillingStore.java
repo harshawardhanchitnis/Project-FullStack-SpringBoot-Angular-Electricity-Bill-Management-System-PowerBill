@@ -7,6 +7,7 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -37,6 +38,12 @@ class BillingStore {
     boolean exists(UUID meterId, int year, int month) {
         return db.sql("SELECT EXISTS(SELECT 1 FROM bills WHERE meter_id=? AND billing_year=? AND billing_month=?)")
                 .params(meterId, year, month).query(Boolean.class).single();
+    }
+
+    /** Every meter with a bill for the month, whatever the bill's status: the same rule as {@link #exists}. */
+    Set<UUID> billedMeters(int year, int month) {
+        return db.sql("SELECT meter_id FROM bills WHERE billing_year=? AND billing_month=?")
+                .params(year, month).query(UUID.class).set();
     }
 
     BigDecimal closingCredit(UUID meterId, int year, int month) {
