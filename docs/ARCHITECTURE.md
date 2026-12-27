@@ -62,9 +62,11 @@ read-all (a bulk JPQL update). Marking one notification read loads the entity an
 writes the update. Transactions are declared on the `NotificationInbox` service, which joins an event listener's own
 transaction. Hibernate checks the mapping against the Flyway schema at startup (`ddl-auto: validate`) and never
 changes it, and `open-in-view` is off. The recipient is kept as a user ID, not
-an association, because users belong to the identity module. One statement stays native SQL: the insert uses
+an association, because users belong to the identity module. The inserts stay native SQL: they use
 `ON CONFLICT DO NOTHING` on `(user_id, dedupe_key)`, so an event delivered twice cannot create a second notification or
-fail the listener's transaction on the unique constraint. The table has no version column, so there is no `@Version`:
+fail the listener's transaction on the unique constraint. An outage alert goes to every customer in the area, so it is
+inserted and its unread counts are read in chunks of 1,000 users, each passed as one `uuid[]` parameter, in one
+transaction. The table has no version column, so there is no `@Version`:
 the only update sets the read flag to true, and concurrent requests cannot lose it.
 
 **Everything else (JdbcClient).** Billing, payment, support and identity lock rows with `FOR UPDATE`, and several
@@ -187,7 +189,7 @@ self-hosting under the Timescale License. The Redis 7.2 series is BSD 3-Clause l
 ## Known limits
 
 - Live notifications fan out through Redis pub/sub (channel `gridiq:notifications`), so every Core API instance
-  delivers them to its own SSE clients. A message published while Redis is down is lost; the notification itself is
+  delivers them to its own SSE clients. Outage alerts are published in batches of 500. A message published while Redis is down is lost; the notification itself is
   persisted and appears on the next fetch.
 - The ML service runs two Uvicorn workers. Prometheus metrics from the service reflect the worker that serves the scrape.
 - Only the built-in sandbox gateway is implemented, and only the development profile enables it. With the
