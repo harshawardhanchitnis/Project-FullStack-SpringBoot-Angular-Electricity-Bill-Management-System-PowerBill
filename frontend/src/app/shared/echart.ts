@@ -8,20 +8,14 @@ let loader: Promise<typeof import('echarts/core')> | null = null;
 
 /** Loads only the chart types GridIQ uses, on first render, so ECharts stays out of the initial bundle. */
 function loadECharts(): Promise<typeof import('echarts/core')> {
-  loader ??= Promise.all([
-    import('echarts/core'),
-    import('echarts/charts'),
-    import('echarts/components'),
-    import('echarts/renderers'),
-  ]).then(([core, charts, components, renderers]) => {
-    core.use([
-      charts.BarChart, charts.LineChart, charts.PieChart, charts.GaugeChart, charts.HeatmapChart,
-      components.GridComponent, components.TooltipComponent, components.LegendComponent,
-      components.VisualMapComponent, components.MarkLineComponent, components.MarkAreaComponent,
-      components.DatasetComponent, renderers.CanvasRenderer,
-    ]);
-    return core;
-  });
+  loader ??= import('./echart-parts').then(
+    (parts) => parts.core,
+    (error: unknown) => {
+      // Do not keep a failed download, such as a dropped connection, so that the next render tries again.
+      loader = null;
+      throw error;
+    },
+  );
   return loader;
 }
 
