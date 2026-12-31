@@ -7,7 +7,7 @@ name = "powerbill-gridiq-ml"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
-  "fastapi==0.168.4",
+  "fastapi==0.169.1",
   "numpy==2.5.5",
   "prometheus-fastapi-instrumentator==8.1.1",
   "pydantic-settings==2.16.4",
@@ -17,7 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-  "httpx2==2.18.1",
+  "httpx2==2.18.2",
   "pytest==9.2.0",
   "pytest-cov==7.1.0",
   "ruff==0.17.8",
