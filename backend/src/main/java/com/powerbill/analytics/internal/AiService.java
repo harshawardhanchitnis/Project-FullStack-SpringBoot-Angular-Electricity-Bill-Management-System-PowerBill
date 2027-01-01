@@ -33,6 +33,8 @@ import tools.jackson.databind.JsonNode;
 class AiService {
     private static final Logger LOG = LoggerFactory.getLogger(AiService.class);
     private static final int MAX_CONSECUTIVE_ML_FAILURES = 3;
+    /** Before this day of the cycle a projection is too noisy to alert on. */
+    private static final int FIRST_ALERT_DAY = 5;
     private final AccountDirectory accounts;
     private final MeterUsage usage;
     private final BillingLedger billing;
@@ -194,20 +196,23 @@ class AiService {
         return budgetAlerts(correlationId, LocalDate.now(ForecastService.INDIA));
     }
 
+    /**
+     * Forecasts every meter in turn, which can take hours, so it does nothing on days when no alert could be sent.
+     * It does not stop early when the ML service is down, as the anomaly scan does: forecasts then fall back to the
+     * run rate, and customers are still alerted from those.
+     */
     int budgetAlerts(String correlationId, LocalDate today) {
+        if (today.getDayOfMonth() < FIRST_ALERT_DAY) {
+            return 0;
+        }
         int alerts = 0;
         for (ServicePoint point : accounts.billableServicePoints()) {
             var account = point.account();
             ForecastService.Forecast forecast;
             try {
-                // Warms the forecast cache for every meter, then alerts only customers with a budget.
                 forecast = forecasts.forecast(point, today, correlationId);
             } catch (RuntimeException error) {
                 LOG.debug("Skipped a forecast ({})", error.getClass().getSimpleName());
-                continue;
-            }
-            // Early in the cycle a projection is too noisy to alert on.
-            if (today.getDayOfMonth() < 5) {
                 continue;
             }
             try {
