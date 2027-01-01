@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -56,25 +57,30 @@ class MeteringService implements MeterUsage, com.powerbill.metering.AnomalyRegis
         if (readings.stream().map(Input::start).distinct().count() != readings.size()) {
             throw invalid("Each interval can appear only once in a batch.");
         }
-        int written = 0;
-        int flagged = 0;
+        var failures = new LinkedHashMap<Instant, List<String>>();
+        var rows = new ArrayList<Reading>();
         for (Input input : readings) {
             var reasons = vee(meter, input);
+            if (!reasons.isEmpty()) {
+                failures.put(input.start(), reasons);
+            }
             String quality = !reasons.isEmpty() ? "FLAGGED"
                     : source.equals("GREEN_BUTTON") && input.estimated() ? "ESTIMATED" : "VALID";
-            int count = store.write(id, new Reading(input.start(), input.importKwh(), input.exportKwh(),
-                    input.voltage(), input.powerFactor(), source, quality));
-            if (count == 1) {
-                written++;
-                if (!reasons.isEmpty()) {
-                    flagged++;
-                    reasons.forEach(reason -> store.exception(id, input.start(), reason));
-                    record(id, input.start(), input.start().plusSeconds(3600), anomalyType(reasons.getFirst()), "HIGH",
-                            BigDecimal.valueOf(75), reasons.stream().map(reason -> new Reason(reason, veeDetail(reason)))
-                                    .toList(), "VEE");
-                }
-            }
+            rows.add(new Reading(input.start(), input.importKwh(), input.exportKwh(), input.voltage(),
+                    input.powerFactor(), source, quality));
         }
+        var inserted = store.writeAll(id, rows);
+        // An hour that already had a reading keeps it, so only new readings are flagged.
+        failures.keySet().retainAll(inserted);
+        if (!failures.isEmpty()) {
+            store.exceptions(id, failures.entrySet().stream().flatMap(failure -> failure.getValue().stream()
+                    .map(reason -> new ReadingStore.VeeException(failure.getKey(), reason))).toList());
+        }
+        failures.forEach((start, reasons) -> record(id, start, start.plusSeconds(3600),
+                anomalyType(reasons.getFirst()), "HIGH", BigDecimal.valueOf(75),
+                reasons.stream().map(reason -> new Reason(reason, veeDetail(reason))).toList(), "VEE"));
+        int written = inserted.size();
+        int flagged = failures.size();
         audit("METER_READINGS_INGESTED", "METER", id, actor, request,
                 Map.of("inserted", written, "flagged", flagged, "source", source));
         return new Ingestion(written, readings.size() - written, flagged);

@@ -1,14 +1,21 @@
 package com.powerbill.metering.internal;
 
 import java.math.BigDecimal;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 
 import com.powerbill.metering.MeterUsage.Reading;
+import org.springframework.jdbc.core.SqlTypeValue;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.core.support.AbstractSqlTypeValue;
 import org.springframework.stereotype.Repository;
 
 @Repository
@@ -30,9 +37,54 @@ class ReadingStore {
                 reading.quality()).update();
     }
 
-    void exception(UUID meterId, Instant start, String reason) {
-        db.sql("INSERT INTO vee_exceptions(meter_id,recorded_at,reason_code) VALUES (?,?,?)")
-                .params(meterId, Timestamp.from(start), reason).update();
+    /**
+     * Inserts the readings in list order with one statement and returns the start times of those that were new; an
+     * hour that already has a reading keeps it. Imports for one meter take turns: two that overlap could otherwise
+     * deadlock, one waiting for a row and the other for the table lock TimescaleDB needs to create a chunk.
+     */
+    Set<Instant> writeAll(UUID meter, List<Reading> readings) {
+        db.sql("SELECT pg_advisory_xact_lock(hashtext(?))").param("gridiq:readings:" + meter)
+                .query((row, index) -> index).single();
+        return new HashSet<>(db.sql("""
+                INSERT INTO meter_readings(meter_id, recorded_at, import_kwh, export_kwh, voltage,
+                    power_factor, reading_source, vee_status)
+                SELECT :meter, r.recorded_at, r.import_kwh, r.export_kwh, r.voltage, r.power_factor, r.source, r.quality
+                FROM unnest(CAST(:starts AS timestamptz[]), CAST(:imports AS numeric[]), CAST(:exports AS numeric[]),
+                    CAST(:voltages AS numeric[]), CAST(:powerFactors AS numeric[]), CAST(:sources AS text[]),
+                    CAST(:qualities AS text[])) WITH ORDINALITY
+                    AS r(recorded_at, import_kwh, export_kwh, voltage, power_factor, source, quality, position)
+                ORDER BY r.position
+                ON CONFLICT (meter_id, recorded_at) DO NOTHING
+                RETURNING recorded_at
+                """).param("meter", meter)
+                .param("starts", array("timestamptz", readings, reading -> reading.start().toString()))
+                .param("imports", array("numeric", readings, Reading::importKwh))
+                .param("exports", array("numeric", readings, Reading::exportKwh))
+                .param("voltages", array("numeric", readings, Reading::voltage))
+                .param("powerFactors", array("numeric", readings, Reading::powerFactor))
+                .param("sources", array("text", readings, Reading::source))
+                .param("qualities", array("text", readings, Reading::quality))
+                .query((row, index) -> row.getTimestamp("recorded_at").toInstant()).list());
+    }
+
+    void exceptions(UUID meterId, List<VeeException> exceptions) {
+        db.sql("""
+                INSERT INTO vee_exceptions(meter_id,recorded_at,reason_code)
+                SELECT :meter, e.recorded_at, e.reason_code
+                FROM unnest(CAST(:starts AS timestamptz[]), CAST(:reasons AS text[])) AS e(recorded_at, reason_code)
+                """).param("meter", meterId)
+                .param("starts", array("timestamptz", exceptions, exception -> exception.start().toString()))
+                .param("reasons", array("text", exceptions, VeeException::reason)).update();
+    }
+
+    /** Binds one column of the rows as a PostgreSQL array, so the statement does not depend on the number of rows. */
+    private static <T> SqlTypeValue array(String type, List<T> rows, Function<T, Object> column) {
+        return new AbstractSqlTypeValue() {
+            @Override
+            protected Object createTypeValue(Connection connection, int sqlType, String typeName) throws SQLException {
+                return connection.createArrayOf(type, rows.stream().map(column).toArray());
+            }
+        };
     }
 
     void correct(UUID meterId, Reading old, Reading replacement, UUID user, String note, String previous, String revised) {
@@ -197,6 +249,7 @@ class ReadingStore {
                         org.springframework.http.HttpStatus.NOT_FOUND, "Meter anomaly was not found."));
     }
 
+    record VeeException(Instant start, String reason) {}
     record Aggregate(OffsetDateTime bucket, BigDecimal importKwh, BigDecimal exportKwh,
             long validIntervals, long flaggedIntervals) {}
     record Anomaly(UUID id, UUID meterId, String meterSerial, OffsetDateTime windowStart, OffsetDateTime windowEnd,
