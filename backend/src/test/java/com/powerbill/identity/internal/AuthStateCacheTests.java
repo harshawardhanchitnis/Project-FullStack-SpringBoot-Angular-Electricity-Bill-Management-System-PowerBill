@@ -1,8 +1,11 @@
 package com.powerbill.identity.internal;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -10,8 +13,10 @@ import static org.mockito.Mockito.when;
 
 import java.time.Duration;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
+import com.powerbill.common.RedisContinuity;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -32,11 +37,13 @@ class AuthStateCacheTests {
 
     @Mock StringRedisTemplate redis;
     @Mock ValueOperations<String, String> values;
+    @Mock RedisContinuity continuity;
     AuthStateCache cache;
 
     @BeforeEach
     void setUp() {
-        cache = new AuthStateCache(redis);
+        cache = new AuthStateCache(redis, continuity);
+        lenient().when(continuity.hasLasted(any())).thenReturn(true);
     }
 
     @Test
@@ -134,6 +141,42 @@ class AuthStateCacheTests {
         cache.evictFamily(family);
 
         verify(redis).delete("gridiq:auth:family:" + family);
+    }
+
+    @Test
+    void entriesAreNeitherUsedNorWrittenUntilTheConnectionHasOutlastedThem() {
+        UUID family = UUID.randomUUID();
+        when(continuity.hasLasted(argThat(wait -> wait.compareTo(Duration.ofSeconds(60)) > 0))).thenReturn(false);
+        when(redis.opsForValue()).thenReturn(values);
+        when(values.get(anyString())).thenReturn("1");
+
+        assertThat(cache.familyActive(family, () -> false)).isFalse();
+        assertThat(cache.familyActive(family, () -> true)).isTrue();
+        verify(values, never()).set(anyString(), anyString(), any(Duration.class));
+    }
+
+    @Test
+    void anEvictionRedisRefusesOnAWorkingConnectionAlsoEndsTrustInTheEntry() {
+        UUID family = UUID.randomUUID();
+        when(redis.delete("gridiq:auth:family:" + family)).thenThrow(new QueryTimeoutException("redis is read-only"));
+
+        cache.evictFamily(family);
+
+        verify(continuity).restart();
+    }
+
+    @Test
+    void theScheduledRetryRepeatsMissedEvictionsAndToleratesAnOutage() {
+        cache.retryMissedEvictions();
+        verify(redis, never()).delete(org.mockito.ArgumentMatchers.<String>anyCollection());
+
+        when(redis.delete(USER_KEY)).thenThrow(new QueryTimeoutException("redis is down"));
+        when(redis.delete(Set.of(USER_KEY))).thenThrow(new QueryTimeoutException("redis is still down")).thenReturn(1L);
+        cache.evictUser(USER);
+        for (int i = 0; i < 3; i++) {
+            cache.retryMissedEvictions();
+        }
+        verify(redis, times(2)).delete(Set.of(USER_KEY));
     }
 
     @Test

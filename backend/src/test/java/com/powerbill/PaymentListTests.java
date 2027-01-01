@@ -19,6 +19,7 @@ class PaymentListTests extends IntegrationTestSupport {
     @Test
     void listsAPageOfPaymentsWithAllocationsInTheSameNumberOfStatementsWhateverThePageSize() throws Exception {
         String billing = demoToken("billing");
+        trustCachedAuthState(); // or checking the session adds two statements
         assertThat(call("GET", "/ops/payments?size=1", null, billing, null).statusCode()).isEqualTo(200); // warm-up
         var statementsBySize = new LinkedHashMap<Integer, List<String>>();
         for (int size : new int[] {1, 5, 20}) {

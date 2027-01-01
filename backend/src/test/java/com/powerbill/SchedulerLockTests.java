@@ -68,7 +68,7 @@ class SchedulerLockTests extends IntegrationTestSupport {
     }
 
     @Test
-    void everyScheduledJobHasItsOwnThreadAndOnlyTheHeartbeatRunsUnlocked() {
+    void everyScheduledJobHasItsOwnThreadAndOnlyJobsForTheInstanceItselfRunUnlocked() {
         List<String> scheduled = new ArrayList<>();
         List<String> unlocked = new ArrayList<>();
         for (String name : context.getBeanDefinitionNames()) {
@@ -85,7 +85,8 @@ class SchedulerLockTests extends IntegrationTestSupport {
                 }
             }
         }
-        assertThat(unlocked).containsExactly("heartbeat");
+        // Each instance keeps its own open streams and its own list of evictions that Redis missed.
+        assertThat(unlocked).containsExactlyInAnyOrder("heartbeat", "retryMissedEvictions");
 
         assertThat(context.getBean(ThreadPoolTaskScheduler.class).getScheduledThreadPoolExecutor().getCorePoolSize())
                 .as("spring.task.scheduling.pool.size, for jobs %s", scheduled)
