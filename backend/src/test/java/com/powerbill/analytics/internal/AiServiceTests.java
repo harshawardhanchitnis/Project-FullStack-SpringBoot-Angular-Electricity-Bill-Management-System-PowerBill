@@ -8,6 +8,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
@@ -96,6 +97,35 @@ class AiServiceTests {
     }
 
     @Test
+    void theBudgetWatchForecastsNothingBeforeTheFifthDay() {
+        var point = point(new BigDecimal("1000"));
+        when(accounts.billableServicePoints()).thenReturn(List.of(point));
+        when(forecasts.forecast(eq(point), any(), anyString())).thenReturn(forecast(0, "1500.00"));
+
+        for (int day = 1; day <= 4; day++) {
+            assertThat(service.budgetAlerts("test", LocalDate.of(2026, 11, day))).isZero();
+        }
+        verifyNoInteractions(forecasts, events);
+
+        LocalDate fifth = LocalDate.of(2026, 11, 5);
+        assertThat(service.budgetAlerts("test", fifth)).isEqualTo(1);
+        verify(forecasts).forecast(point, fifth, "test");
+        verify(events).publishEvent(any(AnalyticsEvents.BudgetAlert.class));
+    }
+
+    @Test
+    void theBudgetWatchStillAlertsEveryCustomerFromFallbackForecasts() {
+        // With the ML service down every forecast is a run rate. Stopping after three, as the scan does, would drop alerts.
+        var points = List.of(point(new BigDecimal("1000")), point(new BigDecimal("1000")),
+                point(new BigDecimal("1000")), point(new BigDecimal("1000")), point(new BigDecimal("1000")));
+        when(accounts.billableServicePoints()).thenReturn(points);
+        when(forecasts.forecast(any(), any(), anyString())).thenReturn(forecast(0, "1500.00", "fallback"));
+
+        assertThat(service.budgetAlerts("test", LocalDate.of(2026, 11, 20))).isEqualTo(5);
+        verify(events, times(5)).publishEvent(any(AnalyticsEvents.BudgetAlert.class));
+    }
+
+    @Test
     void slabCountdownsReadNaturally() {
         assertThat(AiService.whenText(0)).isEqualTo("today");
         assertThat(AiService.whenText(1)).isEqualTo("tomorrow");
@@ -114,11 +144,15 @@ class AiServiceTests {
     }
 
     private static ForecastService.Forecast forecast(int daysToNextSlab, String projectedInr) {
+        return forecast(daysToNextSlab, projectedInr, "ml");
+    }
+
+    private static ForecastService.Forecast forecast(int daysToNextSlab, String projectedInr, String source) {
         var band = new ForecastService.Band(new BigDecimal(projectedInr), new BigDecimal(projectedInr),
                 new BigDecimal(projectedInr));
         return new ForecastService.Forecast(UUID.randomUUID(), "M-1", "2026-11", LocalDate.of(2026, 11, 20), 19, 30,
                 new BigDecimal("280"), BigDecimal.ZERO, band, band, new BigDecimal("300"), new BigDecimal("300"),
-                daysToNextSlab, List.of(), "test", "ml", BigDecimal.ZERO, List.of());
+                daysToNextSlab, List.of(), "test", source, BigDecimal.ZERO, List.of());
     }
 
     private static ServicePoint point(BigDecimal budget) {

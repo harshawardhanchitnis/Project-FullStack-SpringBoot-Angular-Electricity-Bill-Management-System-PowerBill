@@ -12,6 +12,8 @@ import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationContext;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.util.ClassUtils;
 
 /** Scheduled jobs run once per tick across instances that share the database. */
@@ -63,6 +65,31 @@ class SchedulerLockTests extends IntegrationTestSupport {
         }
         assertThat(jobs).containsExactlyInAnyOrder("billing-mark-overdue", "billing-monthly-cycle", "ml-anomaly-scan",
                 "ml-budget-watch", "payments-auto-pay-sweep", "payments-expire-checkouts", "support-sla-sweep");
+    }
+
+    @Test
+    void everyScheduledJobHasItsOwnThreadAndOnlyTheHeartbeatRunsUnlocked() {
+        List<String> scheduled = new ArrayList<>();
+        List<String> unlocked = new ArrayList<>();
+        for (String name : context.getBeanDefinitionNames()) {
+            Class<?> type = context.getType(name);
+            if (type == null || !type.getName().startsWith("com.powerbill.")) {
+                continue;
+            }
+            for (Method method : ClassUtils.getUserClass(type).getDeclaredMethods()) {
+                if (method.isAnnotationPresent(Scheduled.class)) {
+                    scheduled.add(method.getName());
+                    if (!method.isAnnotationPresent(SchedulerLock.class)) {
+                        unlocked.add(method.getName());
+                    }
+                }
+            }
+        }
+        assertThat(unlocked).containsExactly("heartbeat");
+
+        assertThat(context.getBean(ThreadPoolTaskScheduler.class).getScheduledThreadPoolExecutor().getCorePoolSize())
+                .as("spring.task.scheduling.pool.size, for jobs %s", scheduled)
+                .isGreaterThanOrEqualTo(scheduled.size());
     }
 
     private Lock lock(String name) {

@@ -34,6 +34,8 @@ import com.powerbill.tariff.TariffPlan;
 import com.powerbill.tariff.TariffPricing;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -115,6 +117,62 @@ class ForecastServiceTests {
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
         // Each hour gets a 1/24 share rounded to four places, so the day adds up to 10 kWh within rounding.
         assertThat(firstDay).isCloseTo(BigDecimal.TEN, within(new BigDecimal("0.01")));
+    }
+
+    @Test
+    void onTheFirstOfTheMonthTheWholeMonthIsForecastAndPricedWithoutAskingForReadings() {
+        var first = LocalDate.of(2026, 7, 1);
+        var point = point(false);
+        TariffPlan plan = plan("150");
+        var june = new ArrayList<MeterUsage.DailyUsage>();
+        for (int day = 1; day <= 30; day++) {
+            june.add(new MeterUsage.DailyUsage(LocalDate.of(2026, 6, day), BigDecimal.TEN, BigDecimal.ZERO, 24, 0));
+        }
+        when(usage.dailyUsage(point.meterId(), first.minusDays(400), first)).thenReturn(june);
+        when(usage.hourlyProfile(point.meterId(), first.minusDays(28), first)).thenReturn(fullShape());
+        // The meter rejects a range that does not increase, as MeteringService does.
+        when(usage.intervalReadings(any(), any(), any())).thenAnswer(call -> {
+            if (!call.<Instant>getArgument(1).isBefore(call.getArgument(2))) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Use an increasing range.");
+            }
+            return List.of();
+        });
+        when(pricing.applicablePlan(null, "DOMESTIC", first)).thenReturn(plan);
+        when(ml.post(any(), any(), any())).thenReturn(Optional.of(modelResponse(first, 31, true, 8, 280, 350)));
+        // Rs 5 for each kWh, so the bill shows how much energy was priced.
+        when(pricing.price(eq(plan), eq(LOAD), eq(false), eq(BigDecimal.ZERO), anyList())).thenAnswer(call -> {
+            BigDecimal kwh = call.<List<TariffPricing.Interval>>getArgument(4).stream()
+                    .map(TariffPricing.Interval::importKwh).reduce(BigDecimal.ZERO, BigDecimal::add);
+            return quote(kwh.multiply(new BigDecimal("5")).toPlainString(), "energy");
+        });
+
+        var forecast = forecasts.forecast(point, first, "corr");
+
+        assertThat(forecast.source()).isEqualTo("ml");
+        assertThat(forecast.cycle()).isEqualTo("2026-07");
+        assertThat(forecast.daysElapsed()).isZero();
+        assertThat(forecast.daysInCycle()).isEqualTo(31);
+        assertThat(forecast.importKwhToDate()).isEqualByComparingTo("0");
+        assertThat(forecast.lastCycleKwh()).isEqualByComparingTo("300");
+        assertThat(forecast.trajectory()).hasSize(31);
+        assertThat(forecast.projectedKwh().p10()).isEqualByComparingTo("280");
+        assertThat(forecast.projectedKwh().p50()).isEqualByComparingTo("310");
+        assertThat(forecast.projectedKwh().p90()).isEqualByComparingTo("350");
+        // Hourly shares are rounded to four places, so each bill is within a rupee of its energy.
+        assertThat(forecast.projectedBillInr().p10()).isCloseTo(new BigDecimal("1400"), within(BigDecimal.ONE));
+        assertThat(forecast.projectedBillInr().p50()).isCloseTo(new BigDecimal("1550"), within(BigDecimal.ONE));
+        assertThat(forecast.projectedBillInr().p90()).isCloseTo(new BigDecimal("1750"), within(BigDecimal.ONE));
+        // 10 kWh a day reaches the 150 kWh slab on the 15th day.
+        assertThat(forecast.daysToNextSlab()).isEqualTo(14);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<TariffPricing.Interval>> intervals = ArgumentCaptor.forClass(List.class);
+        verify(pricing, times(3)).price(any(), any(), anyBoolean(), any(), intervals.capture());
+        var median = intervals.getAllValues().get(1);
+        assertThat(median).hasSize(31 * 24);
+        assertThat(median.getFirst().start()).isEqualTo(Instant.parse("2026-06-30T18:30:00Z"));
+        assertThat(median.getLast().start()).isEqualTo(Instant.parse("2026-07-31T17:30:00Z"));
+        verify(usage, never()).intervalReadings(any(), any(), any());
     }
 
     @Test
@@ -275,17 +333,22 @@ class ForecastServiceTests {
 
     /** Model bands for the 21 remaining days: P10 as given, P50 10 and P90 12, with calibrated cycle totals. */
     private static JsonNode modelResponse(boolean withTrend, int p10) {
+        return modelResponse(TODAY, 21, withTrend, p10, 180, 250);
+    }
+
+    private static JsonNode modelResponse(LocalDate from, int days, boolean withTrend, int p10, int totalP10,
+            int totalP90) {
         ObjectNode root = JSON.createObjectNode();
         var daily = root.putArray("daily");
-        for (int index = 0; index < 21; index++) {
-            daily.addObject().put("day", TODAY.plusDays(index).toString()).put("p10", p10).put("p50", 10).put("p90", 12);
+        for (int index = 0; index < days; index++) {
+            daily.addObject().put("day", from.plusDays(index).toString()).put("p10", p10).put("p50", 10).put("p90", 12);
         }
         root.put("model", "lightgbm");
         if (withTrend) {
             root.put("trendPct", 3.5);
         }
-        root.put("predictedKwhP10", 180);
-        root.put("predictedKwhP90", 250);
+        root.put("predictedKwhP10", totalP10);
+        root.put("predictedKwhP90", totalP90);
         return root;
     }
 
