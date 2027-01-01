@@ -94,8 +94,10 @@ class ForecastService {
         }
 
         TariffPlan plan = pricing.applicablePlan(point.tariffPlanId(), point.connectionType(), start);
-        var actual = usage.intervalReadings(point.meterId(), start.atStartOfDay(INDIA).toInstant(),
-                today.atStartOfDay(INDIA).toInstant()).stream().filter(reading -> !reading.quality().equals("FLAGGED"))
+        // On the 1st no day of the cycle has finished, and the meter rejects an empty range.
+        List<MeterUsage.Reading> readings = today.equals(start) ? List.of() : usage.intervalReadings(point.meterId(),
+                start.atStartOfDay(INDIA).toInstant(), today.atStartOfDay(INDIA).toInstant());
+        var actual = readings.stream().filter(reading -> !reading.quality().equals("FLAGGED"))
                 .map(reading -> new TariffPricing.Interval(reading.start(), reading.importKwh(), reading.exportKwh()))
                 .toList();
         var shape = usage.hourlyProfile(point.meterId(), today.minusDays(28), today);
