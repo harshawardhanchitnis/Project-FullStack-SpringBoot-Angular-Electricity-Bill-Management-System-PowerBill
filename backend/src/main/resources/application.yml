@@ -41,7 +41,7 @@ spring:
         # method alongside itself, so a job that takes hours cannot delay another one. The default is a single thread
         # for all of them. Spring Modulith's hourly and daily clock events also run here, but nothing listens to them,
         # so they need no thread of their own.
-        size: 8
+        size: 9
   mvc:
     problemdetails:
       enabled: true
