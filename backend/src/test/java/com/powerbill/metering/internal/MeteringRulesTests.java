@@ -22,7 +22,9 @@ import java.time.temporal.ChronoUnit;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import com.powerbill.audit.AuditAction;
 import com.powerbill.common.RequestContext;
@@ -31,6 +33,7 @@ import com.powerbill.consumer.MeterDirectory.Meter;
 import com.powerbill.metering.AnomalyRegistry.Reason;
 import com.powerbill.metering.MeterUsage.Reading;
 import com.powerbill.metering.MeteringEvents.AnomalyFlagged;
+import com.powerbill.metering.internal.ReadingStore.VeeException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -155,40 +158,41 @@ class MeteringRulesTests {
     @Test
     void storesAValidReadingSortedByTimeAndCountsDuplicates() {
         when(directory.meter(meterId)).thenReturn(meter("ACTIVE", false));
-        when(store.write(eq(meterId), any())).thenReturn(1, 0);
+        when(store.writeAll(eq(meterId), any())).thenReturn(Set.of(HOUR));
         var later = new MeteringService.Input(HOUR.plusSeconds(3600), new BigDecimal("1.25"), ZERO,
                 new BigDecimal("230"), new BigDecimal("0.95"));
 
         var result = ingest(List.of(later, input(HOUR, "2")));
 
         assertThat(result).isEqualTo(new MeteringService.Ingestion(1, 1, 0));
-        var written = ArgumentCaptor.forClass(Reading.class);
-        verify(store, times(2)).write(eq(meterId), written.capture());
-        assertThat(written.getAllValues()).extracting(Reading::start).containsExactly(HOUR, HOUR.plusSeconds(3600));
-        assertThat(written.getAllValues()).extracting(Reading::quality).containsOnly("VALID");
-        verify(store, never()).exception(any(), any(), any());
+        ArgumentCaptor<List<Reading>> written = ArgumentCaptor.captor();
+        verify(store).writeAll(eq(meterId), written.capture());
+        assertThat(written.getValue()).extracting(Reading::start).containsExactly(HOUR, HOUR.plusSeconds(3600));
+        assertThat(written.getValue()).extracting(Reading::quality).containsOnly("VALID");
+        verify(store, never()).exceptions(any(), any());
         verify(events).publishEvent(any(AuditAction.class));
     }
 
     @Test
     void marksEstimatedGreenButtonReadingsAsEstimatedButNotOtherSources() {
         when(directory.meter(meterId)).thenReturn(meter("ACTIVE", false));
-        when(store.write(eq(meterId), any())).thenReturn(1);
+        storeEveryReadingAsNew();
         var estimated = new MeteringService.Input(HOUR, BigDecimal.ONE, ZERO, null, null, true);
 
         metering.ingest(meterId, List.of(estimated), "GREEN_BUTTON", actor, REQUEST);
         metering.ingest(meterId, List.of(estimated), "CSV", actor, REQUEST);
         metering.ingest(meterId, List.of(input(HOUR, "1")), "GREEN_BUTTON", actor, REQUEST);
 
-        var written = ArgumentCaptor.forClass(Reading.class);
-        verify(store, times(3)).write(eq(meterId), written.capture());
-        assertThat(written.getAllValues()).extracting(Reading::quality).containsExactly("ESTIMATED", "VALID", "VALID");
+        ArgumentCaptor<List<Reading>> written = ArgumentCaptor.captor();
+        verify(store, times(3)).writeAll(eq(meterId), written.capture());
+        assertThat(written.getAllValues().stream().flatMap(List::stream)).extracting(Reading::quality)
+                .containsExactly("ESTIMATED", "VALID", "VALID");
     }
 
     @Test
     void allowsExportOnANetMeteredMeterAndVoltageAndPowerFactorInsideTheBand() {
         when(directory.meter(meterId)).thenReturn(meter("ACTIVE", true));
-        when(store.write(eq(meterId), any())).thenReturn(1);
+        storeEveryReadingAsNew();
 
         var result = ingest(List.of(new MeteringService.Input(HOUR, new BigDecimal("7.5"), new BigDecimal("2"),
                 new BigDecimal("180"), new BigDecimal("0.70")), new MeteringService.Input(HOUR.plusSeconds(3600),
@@ -201,7 +205,7 @@ class MeteringRulesTests {
     @Test
     void flagsEachVeeRuleWithItsOwnAnomalyType() {
         when(directory.meter(meterId)).thenReturn(meter("ACTIVE", false));
-        when(store.write(eq(meterId), any())).thenReturn(1);
+        storeEveryReadingAsNew();
         when(store.anomaly(eq(meterId), any(), any(), anyString(), eq("HIGH"), any(), anyString()))
                 .thenReturn(Optional.of(UUID.randomUUID()));
 
@@ -217,32 +221,33 @@ class MeteringRulesTests {
         verify(store, times(5)).anomaly(eq(meterId), any(), any(), types.capture(), eq("HIGH"), any(), anyString());
         assertThat(types.getAllValues()).containsExactly("SPIKE", "TAMPER_SUSPECTED", "VOLTAGE_FAULT", "VOLTAGE_FAULT",
                 "POWER_FACTOR_DROP");
-        verify(store).exception(meterId, HOUR, "ABOVE_SANCTIONED_LOAD");
-        verify(store).exception(meterId, HOUR.plusSeconds(3600), "UNEXPECTED_EXPORT");
-        verify(store).exception(meterId, HOUR.plusSeconds(14400), "LOW_POWER_FACTOR");
+        verify(store).exceptions(meterId, List.of(new VeeException(HOUR, "ABOVE_SANCTIONED_LOAD"),
+                new VeeException(HOUR.plusSeconds(3600), "UNEXPECTED_EXPORT"),
+                new VeeException(HOUR.plusSeconds(7200), "VOLTAGE_OUTSIDE_RANGE"),
+                new VeeException(HOUR.plusSeconds(10800), "VOLTAGE_OUTSIDE_RANGE"),
+                new VeeException(HOUR.plusSeconds(14400), "LOW_POWER_FACTOR")));
         assertThat(published(AnomalyFlagged.class)).extracting(AnomalyFlagged::summary).containsExactly(
                 "Hourly import exceeded 1.5x the sanctioned load",
                 "Energy export recorded on a meter without net metering",
                 "Voltage outside the 180 V to 270 V band", "Voltage outside the 180 V to 270 V band",
                 "Power factor fell below 0.70");
-        var written = ArgumentCaptor.forClass(Reading.class);
-        verify(store, times(5)).write(eq(meterId), written.capture());
-        assertThat(written.getAllValues()).extracting(Reading::quality).containsOnly("FLAGGED");
+        ArgumentCaptor<List<Reading>> written = ArgumentCaptor.captor();
+        verify(store).writeAll(eq(meterId), written.capture());
+        assertThat(written.getValue()).extracting(Reading::quality).containsOnly("FLAGGED");
     }
 
     @Test
     void recordsOneExceptionPerFailedRuleButOneAnomalyNamedAfterTheFirst() {
         when(directory.meter(meterId)).thenReturn(meter("ACTIVE", false));
-        when(store.write(eq(meterId), any())).thenReturn(1);
+        storeEveryReadingAsNew();
         when(store.anomaly(any(), any(), any(), any(), any(), any(), any())).thenReturn(Optional.empty());
 
         ingest(List.of(new MeteringService.Input(HOUR, new BigDecimal("8"), BigDecimal.ONE, new BigDecimal("100"),
                 new BigDecimal("0.5"))));
 
-        verify(store).exception(meterId, HOUR, "ABOVE_SANCTIONED_LOAD");
-        verify(store).exception(meterId, HOUR, "UNEXPECTED_EXPORT");
-        verify(store).exception(meterId, HOUR, "VOLTAGE_OUTSIDE_RANGE");
-        verify(store).exception(meterId, HOUR, "LOW_POWER_FACTOR");
+        verify(store).exceptions(meterId, List.of(new VeeException(HOUR, "ABOVE_SANCTIONED_LOAD"),
+                new VeeException(HOUR, "UNEXPECTED_EXPORT"), new VeeException(HOUR, "VOLTAGE_OUTSIDE_RANGE"),
+                new VeeException(HOUR, "LOW_POWER_FACTOR")));
         verify(store).anomaly(eq(meterId), eq(HOUR), eq(HOUR.plusSeconds(3600)), eq("SPIKE"), eq("HIGH"),
                 eq(BigDecimal.valueOf(75)), anyString());
         // The store reported an existing anomaly for the window, so only the audit event is published.
@@ -252,12 +257,12 @@ class MeteringRulesTests {
     @Test
     void doesNotFlagAnIntervalThatWasAlreadyStored() {
         when(directory.meter(meterId)).thenReturn(meter("ACTIVE", false));
-        when(store.write(eq(meterId), any())).thenReturn(0);
+        when(store.writeAll(eq(meterId), any())).thenReturn(Set.of());
 
         var result = ingest(List.of(new MeteringService.Input(HOUR, new BigDecimal("8"), ZERO, null, null)));
 
         assertThat(result).isEqualTo(new MeteringService.Ingestion(0, 1, 0));
-        verify(store, never()).exception(any(), any(), any());
+        verify(store, never()).exceptions(any(), any());
         verify(store, never()).anomaly(any(), any(), any(), any(), any(), any(), any());
     }
 
@@ -289,6 +294,11 @@ class MeteringRulesTests {
         var event = ArgumentCaptor.forClass(AnomalyFlagged.class);
         verify(events).publishEvent(event.capture());
         assertThat(event.getValue().summary()).isEqualTo("No consumption for 48 hours");
+    }
+
+    private void storeEveryReadingAsNew() {
+        when(store.writeAll(eq(meterId), any())).thenAnswer(call -> call.<List<Reading>>getArgument(1).stream()
+                .map(Reading::start).collect(Collectors.toSet()));
     }
 
     // ----- Staff interval view -----
